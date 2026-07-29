@@ -4,9 +4,13 @@ import time
 import unittest
 
 from netforge.ftd.console import (
+    LOGIN_RULE_NAMES,
     ExpectSession,
+    Rule,
+    _fxos_login_rules,
     capture_command,
     capture_login_rules,
+    change_mgmt_ip_rules,
     erase_config_rules,
     initial_setup_rules,
     preship_rules,
@@ -50,6 +54,41 @@ class FakeSerial:
             self.idx += 1
             if self.idx < len(self.steps):
                 self.buf.extend(self.steps[self.idx][0])
+
+
+class DelayedSerial:
+    """Delivers ``first`` immediately, then ``later`` only once the
+    engine has already observed the port go quiet (mirrors a real
+    transmission gap between a transient prompt and the command's actual
+    echo/result arriving after it). Ignores what's written - it isn't
+    scripting a back-and-forth, only the read-side timing gap.
+    """
+
+    def __init__(self, first, later):
+        self.buf = bytearray(first)
+        self._later = later
+        self._delivered_later = False
+        self.writes = []
+
+    @property
+    def in_waiting(self):
+        return len(self.buf)
+
+    def read(self, n):
+        if not self.buf:
+            if not self._delivered_later:
+                self._delivered_later = True
+                self.buf.extend(self._later)
+            else:
+                time.sleep(0.002)
+            return b""
+        n = min(n, len(self.buf))
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def write(self, data):
+        self.writes.append(data)
 
 
 ANSWERS = {
@@ -165,6 +204,40 @@ class TestInitialSetup(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual(result.reason, "already-configured")
 
+    def test_password_retries_with_new_password_after_reject(self):
+        # Regression: a prior partial run already changed the password,
+        # but the "Current Password" field in the form still holds the
+        # old/factory value - the login must fall back to the new
+        # password on the second attempt instead of looping until it
+        # burns through all its retries and hangs.
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"Admin123"),
+            (b"\r\nLogin incorrect\r\nfirepower login: ", b"admin"),
+            (b"\r\nPassword: ",         b"S3cret!pw"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",                 None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, capture_login_rules(ANSWERS),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "ftd-cli")
+
+    def test_password_not_retried_when_new_equals_current(self):
+        # No prior partial run (new_password == current_password, as
+        # _start_erase defaults it) - a rejected password must not spin
+        # forever resending the identical value; confirm the same string
+        # is sent both times rather than erroring out.
+        a = dict(ANSWERS, new_password=ANSWERS["current_password"])
+        rules = {r.name: r for r in _fxos_login_rules(a)}
+        pw_rule = rules["password"]
+        pw_rule.fires = 1
+        self.assertEqual(pw_rule.response(pw_rule), a["current_password"])
+        pw_rule.fires = 2
+        self.assertEqual(pw_rule.response(pw_rule), a["current_password"])
+
     def test_timeout_reports_progress(self):
         steps = [
             (b"\r\nfirepower login: ", b"admin"),
@@ -177,6 +250,103 @@ class TestInitialSetup(unittest.TestCase):
         result = session.run()
         self.assertFalse(result.ok)
         self.assertIn("login", result.fired)
+
+
+class TestChangeMgmtIp(unittest.TestCase):
+    def test_full_flow(self):
+        # The wizard only runs once, so a device that's already past
+        # day-0 must be reachable via a plain login -> connect ftd ->
+        # direct CLI command instead.
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"Admin123"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",
+             b"configure network ipv4 manual 10.20.30.40 "
+             b"255.255.255.0 10.20.30.1"),
+            (b"\r\nSetting IPv4 network configuration.\r\n> ", None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, change_mgmt_ip_rules(ANSWERS),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "change-ip-complete")
+        self.assertEqual(result.fired, [
+            "login", "password", "connect-ftd", "change-ip",
+            "change-ip-complete"])
+
+    def test_session_already_at_ftd_cli(self):
+        # A console left sitting in the FTD CLI answers the nudge with
+        # the '>' prompt; login is skipped entirely.
+        steps = [
+            (b"\r\n> ",
+             b"configure network ipv4 manual 10.20.30.40 "
+             b"255.255.255.0 10.20.30.1"),
+            (b"\r\nSetting IPv4 network configuration.\r\n> ", None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, change_mgmt_ip_rules(ANSWERS),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.fired, ["change-ip", "change-ip-complete"])
+
+    def test_renamed_fxos_prompt_still_connects(self):
+        steps = [
+            (b"\r\nNYC-FW01 login: ",   b"admin"),
+            (b"\r\nPassword: ",         b"Admin123"),
+            (b"\r\nNYC-FW01# ",         b"connect ftd"),
+            (b"\r\n> ",
+             b"configure network ipv4 manual 10.20.30.40 "
+             b"255.255.255.0 10.20.30.1"),
+            (b"\r\n> ",                 None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, change_mgmt_ip_rules(ANSWERS),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+
+
+    def test_rejected_command_is_a_failure(self):
+        # Regression: same guard as preship's mgr-add - a rejected
+        # "configure network ipv4 manual ..." must fail the run rather
+        # than report the error's trailing '>' prompt as complete.
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"Admin123"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",
+             b"configure network ipv4 manual 10.20.30.40 "
+             b"255.255.255.0 10.20.30.1"),
+            (b"\r\nSyntax error: Illegal parameter\r\n> ", None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, change_mgmt_ip_rules(ANSWERS),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertFalse(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "change-ip-rejected")
+
+    def test_stale_rejection_from_a_prior_run_does_not_fail_a_fresh_one(self):
+        # Regression: same fix as preship's - a stale, dangling command
+        # from a prior run finally getting rejected the instant this
+        # session connects must not fail a run that hasn't sent anything
+        # yet; the device's own trailing '>' after that old rejection is
+        # a fine, fresh prompt for change-ip to fire on.
+        steps = [
+            (b"\r\nSyntax error: Illegal parameter\r\n> ",
+             b"configure network ipv4 manual 10.20.30.40 "
+             b"255.255.255.0 10.20.30.1"),
+            (b"\r\nSetting IPv4 network configuration.\r\n> ", None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, change_mgmt_ip_rules(ANSWERS),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.fired, ["change-ip", "change-ip-complete"])
 
 
 class TestEraseConfig(unittest.TestCase):
@@ -246,6 +416,27 @@ class TestEraseConfig(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertNotIn("rebooting", result.fired)
 
+    def test_renamed_fxos_prompt_still_connects(self):
+        # Regression: connect-local-mgmt used to hardcode "firepower#",
+        # so a device already given a custom hostname (e.g. by a prior
+        # pre-stage run) could never reach the erase recovery flow.
+        steps = [
+            (b"\r\nNYC-FW01 login: ",                         b"admin"),
+            (b"\r\nPassword: ",                               b"Admin123"),
+            (b"\r\nNYC-FW01# ",                                b"connect local-mgmt"),
+            (b"\r\nNYC-FW01(local-mgmt)# ",                    b"erase configuration"),
+            (b"\r\nAll configurations will be erased and "
+             b"system will reboot. Are you sure? (yes/no): ", b"yes"),
+            (b"\r\nBroadcast message: The system is going "
+             b"down for reboot NOW!\r\n",                     None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, erase_config_rules(ANSWERS),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "rebooting")
+
 
 PRESHIP_ANSWERS = {
     "username":         "admin",
@@ -275,7 +466,8 @@ class TestPreship(unittest.TestCase):
             (b"\r\nfirepower login: ",  b"admin"),
             (b"\r\nPassword: ",         b"S3cret!pw"),
             (b"\r\nfirepower# ",        b"connect ftd"),
-            (b"\r\n> ",
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nManager successfully deleted.\r\n> ",
              b"configure manager add 198.51.100.10 cisco123"),
             (b"\r\nIf you proceed the manager will be set."
              b"\r\nPlease enter 'YES' or 'NO': ",                 b"YES"),
@@ -308,31 +500,44 @@ class TestPreship(unittest.TestCase):
         self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
         self.assertEqual(result.reason, "preship-complete")
         self.assertEqual(result.fired, [
-            "login", "password", "connect-ftd", "mgr-add",
+            "login", "password", "connect-ftd", "mgr-delete", "mgr-add",
             "mgr-confirm", "mdi-start", "data-iface", "iface-name",
             "dhcp-manual", "mdi-ip", "mdi-netmask", "mdi-gateway",
             "mdi-dns", "mdi-ddns", "mdi-clear", "disable-mgmt0",
             "preship-complete",
         ])
+        # Commands typed at the bare '>' clish prompt need CR+LF (see
+        # Rule's crlf option); answers within an active wizard's Q&A
+        # (like the management-data-interface fields here) stay bare CR.
+        by_prefix = {w.split(b"\r")[0]: w for w in ser.writes}
+        for cmd in (b"configure manager delete",
+                    b"configure manager add 198.51.100.10 cisco123",
+                    b"configure network management-data-interface",
+                    b"configure network management-interface disable "
+                    b"management0"):
+            self.assertTrue(by_prefix[cmd].endswith(b"\r\n"),
+                            msg=f"{cmd!r} missing CRLF: {by_prefix[cmd]!r}")
+        self.assertEqual(by_prefix[b"203.0.113.2"], b"203.0.113.2\r")
 
     def test_delete_previous_manager_confirm(self):
         # When the device is already managed (a previous / local manager),
-        # `configure manager add` first prompts to delete it before
-        # registering. That confirm uses square brackets ([yes/no]) and
-        # must be answered so the flow reaches the registration confirm.
+        # `configure manager delete` (always run before the add - see
+        # preship_rules' docstring) may itself prompt to confirm. That
+        # confirm uses square brackets ([yes/no]) and must be answered so
+        # the flow reaches the add and its own registration confirm.
         a = dict(PRESHIP_ANSWERS, use_data_mgmt=False, disable_mgmt=False,
                  dedicated_mgmt=False)
         steps = [
             (b"\r\nfirepower login: ",  b"admin"),
             (b"\r\nPassword: ",         b"S3cret!pw"),
             (b"\r\nfirepower# ",        b"connect ftd"),
-            (b"\r\n> ",
-             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\n> ",                 b"configure manager delete"),
             (b"\r\nA manager is already configured on this device."
              b"\r\nContinuing will delete the current manager."
              b"\r\nDo you want to continue? [yes/no]: ",          b"YES"),
-            (b"\r\nManager deleted. Registering new manager."
-             b"\r\nPlease enter 'YES' or 'NO': ",                 b"YES"),
+            (b"\r\nManager successfully deleted.\r\n> ",
+             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\nPlease enter 'YES' or 'NO': ",                 b"YES"),
             (b"\r\nManager successfully configured.\r\n> ",       None),
         ]
         ser = FakeSerial(steps)
@@ -343,8 +548,8 @@ class TestPreship(unittest.TestCase):
         self.assertEqual(result.reason, "preship-complete")
         self.assertEqual(result.fired.count("mgr-confirm"), 2)
         self.assertEqual(result.fired, [
-            "login", "password", "connect-ftd", "mgr-add",
-            "mgr-confirm", "mgr-confirm", "preship-complete"])
+            "login", "password", "connect-ftd", "mgr-delete",
+            "mgr-confirm", "mgr-add", "mgr-confirm", "preship-complete"])
 
     def test_yesno_clear_prompt_not_hijacked_by_mgr_confirm(self):
         # Regression for rule ordering: if a build phrases the destructive
@@ -357,7 +562,8 @@ class TestPreship(unittest.TestCase):
             (b"\r\nfirepower login: ",  b"admin"),
             (b"\r\nPassword: ",         b"S3cret!pw"),
             (b"\r\nfirepower# ",        b"connect ftd"),
-            (b"\r\n> ",
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nManager successfully deleted.\r\n> ",
              b"configure manager add 198.51.100.10 cisco123"),
             (b"\r\nPlease enter 'YES' or 'NO': ",                 b"YES"),
             (b"\r\nManager successfully configured.\r\n> ",
@@ -373,7 +579,7 @@ class TestPreship(unittest.TestCase):
         self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
         self.assertNotIn(b"YES\r", ser.writes[-2:])
         self.assertEqual(result.fired, [
-            "login", "password", "connect-ftd", "mgr-add",
+            "login", "password", "connect-ftd", "mgr-delete", "mgr-add",
             "mgr-confirm", "mdi-start", "mdi-clear", "preship-complete"])
 
     def test_want_to_continue_without_brackets_answered(self):
@@ -386,7 +592,8 @@ class TestPreship(unittest.TestCase):
             (b"\r\nfirepower login: ",  b"admin"),
             (b"\r\nPassword: ",         b"S3cret!pw"),
             (b"\r\nfirepower# ",        b"connect ftd"),
-            (b"\r\n> ",
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nManager successfully deleted.\r\n> ",
              b"configure manager add 198.51.100.10 cisco123"),
             (b"\r\nThis will reconfigure the management path."
              b"\r\nDo you want to continue?: ",                   b"y"),
@@ -398,8 +605,117 @@ class TestPreship(unittest.TestCase):
         result = session.run()
         self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
         self.assertEqual(result.fired, [
-            "login", "password", "connect-ftd", "mgr-add",
+            "login", "password", "connect-ftd", "mgr-delete", "mgr-add",
             "continue-y", "preship-complete"])
+
+    def test_data_interface_conflict_confirmed_disables_and_retries(self):
+        # The selected data interface can already be configured for
+        # manager access (a redo, re-staging with a different interface,
+        # ...); the wizard refuses to proceed until it's disabled. When
+        # the operator confirms, the flow disables it and retries the
+        # wizard from scratch instead of failing or silently skipping
+        # the data-interface setup.
+        a = dict(PRESHIP_ANSWERS, disable_mgmt=False, dedicated_mgmt=False)
+        asked = []
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"S3cret!pw"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nNo managers configured.\r\n> ",
+             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\nManager successfully configured.\r\n> ",
+             b"configure network management-data-interface"),
+            (b"\r\nThis interface is already configured for manager "
+             b"access. Continue? (y/n): ",
+             b"configure network management-data-interface disable"),
+            (b"\r\nManagement data-interface configuration disabled."
+             b"\r\n> ",
+             b"configure network management-data-interface"),
+            (b"\r\nData interface to use for management: ",
+             b"Ethernet1/1"),
+            (b"\r\nSpecify a name for the interface [outside]: ",
+             b"outside"),
+            (b"\r\nIP address (manual / dhcp) [dhcp]: ",          b"manual"),
+            (b"\r\nIPv4/IPv6 address: ",                          b"203.0.113.2"),
+            (b"\r\nNetmask/IPv6 prefix: ",
+             b"255.255.255.252"),
+            (b"\r\nDefault Gateway: ",                            b"203.0.113.1"),
+            (b"\r\nComma-separated list of DNS servers [none]: ",
+             b"0.0.0.0"),
+            (b"\r\nDDNS server update URL [none]: ",              b"none"),
+            (b"\r\nConfiguration done\r\n> ",                     None),
+        ]
+        ser = FakeSerial(steps)
+
+        def confirm(msg):
+            asked.append(msg)
+            return True
+
+        session = ExpectSession(ser, preship_rules(a, confirm=confirm),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "preship-complete")
+        self.assertEqual(result.fired, [
+            "login", "password", "connect-ftd", "mgr-delete", "mgr-add",
+            "mdi-start", "mdi-conflict", "mdi-retry", "data-iface",
+            "iface-name", "dhcp-manual", "mdi-ip", "mdi-netmask",
+            "mdi-gateway", "mdi-dns", "mdi-ddns", "preship-complete",
+        ])
+        self.assertEqual(len(asked), 1)
+        self.assertIn("already configured", asked[0])
+
+    def test_data_interface_conflict_declined_ends_the_run(self):
+        # Declining must not disable the interface or proceed - the run
+        # ends cleanly instead of falling through to the wizard fields
+        # or (worse) silently skipping data-interface setup entirely.
+        a = dict(PRESHIP_ANSWERS, disable_mgmt=False, dedicated_mgmt=False)
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"S3cret!pw"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nNo managers configured.\r\n> ",
+             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\nManager successfully configured.\r\n> ",
+             b"configure network management-data-interface"),
+            (b"\r\nThis interface is already configured for manager "
+             b"access. Continue? (y/n): ", None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser,
+                                preship_rules(a, confirm=lambda msg: False),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertFalse(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "mdi-conflict")
+        self.assertNotIn("preship-complete", result.fired)
+        self.assertNotIn(b"disable", b"".join(ser.writes))
+
+    def test_data_interface_conflict_without_confirm_callback_declines(self):
+        # No confirm callback wired up (e.g. a caller that forgot to pass
+        # one) must never disable the interface unasked - default to the
+        # safe "no" instead of silently overwriting.
+        a = dict(PRESHIP_ANSWERS, disable_mgmt=False, dedicated_mgmt=False)
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"S3cret!pw"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nNo managers configured.\r\n> ",
+             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\nManager successfully configured.\r\n> ",
+             b"configure network management-data-interface"),
+            (b"\r\nThis interface is already configured for manager "
+             b"access. Continue? (y/n): ", None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, preship_rules(a),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertFalse(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "mdi-conflict")
 
     def test_dedicated_mgmt_only(self):
         # HA-style run: no management-data-interface, configure
@@ -413,7 +729,8 @@ class TestPreship(unittest.TestCase):
             (b"\r\nfirepower login: ",  b"admin"),
             (b"\r\nPassword: ",         b"S3cret!pw"),
             (b"\r\nfirepower# ",        b"connect ftd"),
-            (b"\r\n> ",
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nManager successfully deleted.\r\n> ",
              b"configure manager add 198.51.100.10 cisco123"),
             (b"\r\nManager successfully configured.\r\n> ",
              b"configure network ipv4 manual 10.9.8.7 255.255.255.0 "
@@ -449,7 +766,8 @@ class TestPreship(unittest.TestCase):
         # A console left sitting in the FTD CLI answers the nudge with
         # the '>' prompt; login is skipped entirely.
         steps = [
-            (b"\r\n> ",
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nManager successfully deleted.\r\n> ",
              b"configure manager add 198.51.100.10 cisco123"),
             (b"\r\nManager successfully configured.\r\n> ",
              b"configure network management-interface disable "
@@ -463,7 +781,128 @@ class TestPreship(unittest.TestCase):
         result = session.run()
         self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
         self.assertEqual(result.fired, [
-            "mgr-add", "disable-mgmt0", "preship-complete"])
+            "mgr-delete", "mgr-add", "disable-mgmt0", "preship-complete"])
+
+    def test_on_first_fire_reports_login_when_needed(self):
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"S3cret!pw"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",                 None),
+        ]
+        a = dict(PRESHIP_ANSWERS, use_data_mgmt=False, disable_mgmt=False,
+                 dedicated_mgmt=False)
+        first = []
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, capture_login_rules(a),
+                                overall_timeout=10, idle_timeout=2,
+                                on_first_fire=first.append)
+        session.run()
+        self.assertEqual(first, ["login"])
+        self.assertIn(first[0], LOGIN_RULE_NAMES)
+
+    def test_overwrite_already_registered_device(self):
+        # Regression: rerunning pre-ship against a device that already
+        # has a manager configured (a redo, a returned unit, re-staging
+        # for a new site, ...) used to send "configure manager add"
+        # straight away and some builds reject that outright with a
+        # syntax error instead of prompting to confirm the overwrite.
+        # preship_rules now runs "configure manager delete" first (see
+        # its docstring), so the add lands clean even though a manager
+        # was already present.
+        a = dict(PRESHIP_ANSWERS, use_data_mgmt=False, disable_mgmt=False,
+                 dedicated_mgmt=False)
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"S3cret!pw"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nSuccessfully unregistered existing manager.\r\n> ",
+             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\nPlease enter 'YES' or 'NO': ",                 b"YES"),
+            (b"\r\nManager successfully configured.\r\n> ",       None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, preship_rules(a),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "preship-complete")
+        self.assertEqual(result.fired, [
+            "login", "password", "connect-ftd", "mgr-delete", "mgr-add",
+            "mgr-confirm", "preship-complete"])
+
+    def test_stale_rejection_from_a_prior_run_does_not_fail_a_fresh_one(self):
+        # Regression: observed live - a run's un-submitted line lingers
+        # on the device (its clish never actually got a real line
+        # ending), and when the NEXT run's session connects, the device
+        # finally flushes and rejects that stale, dangling command
+        # before this new run has sent anything at all ("Steps
+        # completed: preship-rejected" with nothing before it). That's
+        # not a failure of THIS run - the device's own trailing '>'
+        # after rejecting the old garbage is a perfectly good, fresh
+        # prompt, so mgr-delete must fire on it normally instead of the
+        # whole run being failed before it even starts.
+        a = dict(PRESHIP_ANSWERS, use_data_mgmt=False, disable_mgmt=False,
+                 dedicated_mgmt=False)
+        steps = [
+            (b"\r\nSyntax error: Illegal parameter\r\n> ",
+             b"configure manager delete"),
+            (b"\r\nNo managers configured.\r\n> ",
+             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\nPlease enter 'YES' or 'NO': ",                 b"YES"),
+            (b"\r\nManager successfully configured.\r\n> ",       None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, preship_rules(a),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "preship-complete")
+        self.assertEqual(result.fired, [
+            "mgr-delete", "mgr-add", "mgr-confirm", "preship-complete"])
+
+    def test_rejected_manager_add_is_a_failure(self):
+        # Regression: a device rejecting "configure manager add" (bad
+        # reg key, already-registered onbox monitor, ...) with a syntax
+        # error must fail the run - previously the error's own trailing
+        # '>' prompt was indistinguishable from success, so the flow kept
+        # dispatching mdi-start/disable-mgmt0 and even the post-flow
+        # capture as if the manager had actually been registered.
+        a = dict(PRESHIP_ANSWERS, use_data_mgmt=False, disable_mgmt=False,
+                 dedicated_mgmt=False)
+        steps = [
+            (b"\r\nfirepower login: ",  b"admin"),
+            (b"\r\nPassword: ",         b"S3cret!pw"),
+            (b"\r\nfirepower# ",        b"connect ftd"),
+            (b"\r\n> ",                 b"configure manager delete"),
+            (b"\r\nManager successfully deleted.\r\n> ",
+             b"configure manager add 198.51.100.10 cisco123"),
+            (b"\r\nSyntax error: Illegal parameter\r\n> ", None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, preship_rules(a),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertFalse(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "preship-rejected")
+        self.assertNotIn("disable-mgmt0", result.fired)
+        self.assertNotIn("preship-complete", result.fired)
+
+    def test_on_first_fire_reports_existing_session(self):
+        # No login prompt at all - the very first rule to fire is not a
+        # login-family rule, so the caller can tell the session was
+        # already open.
+        steps = [(b"\r\n> ", None)]
+        a = dict(PRESHIP_ANSWERS, use_data_mgmt=False)
+        first = []
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, capture_login_rules(a),
+                                overall_timeout=10, idle_timeout=2,
+                                on_first_fire=first.append)
+        session.run()
+        self.assertEqual(first, ["ftd-cli"])
+        self.assertNotIn(first[0], LOGIN_RULE_NAMES)
 
 
 class TestRegenerateCert(unittest.TestCase):
@@ -582,6 +1021,83 @@ class TestRegenerateCert(unittest.TestCase):
             "login", "password", "connect-ftd",
             "regen-0", "regen-1", "regen-complete"])
 
+    def test_command_dispatch_uses_crlf(self):
+        # Regression: the bare '>' clish prompt doesn't submit on a bare
+        # CR at all - confirmed on real hardware, where a run's commands
+        # piled into one never-submitted line ("configure manager add
+        # ...configurenetworkmanagement-data-interface...") instead of
+        # each running separately. Commands typed there (regen-0) must
+        # be sent CR+LF, each preceded by a Ctrl-C to clear any stale,
+        # never-submitted line left behind by the previous one; the
+        # regen-confirm y/n reply that follows shares the same clish
+        # read and must match both.
+        a = dict(self.LOGIN, keyrings=["fdm"])
+        steps = [
+            (b"\r\nfirepower login: ", b"admin"),
+            (b"\r\nPassword: ",        b"S3cret!pw"),
+            (b"\r\nfirepower# ",       b"connect ftd"),
+            (b"\r\n> ",
+             b"system support regenerate-security-keyring fdm"),
+            (b"\r\nDo you want to continue? (yes/no): ",           b"yes"),
+            (b"\r\nKeyring certificate regenerated.\r\n> ",        None),
+        ]
+        ser = FakeSerial(steps)
+        session = ExpectSession(ser, regenerate_cert_rules(a),
+                                overall_timeout=10, idle_timeout=2)
+        result = session.run()
+        self.assertTrue(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(ser.writes[-4:], [
+            b"\x03",
+            b"system support regenerate-security-keyring fdm\r\n",
+            b"\x03",
+            b"yes\r\n",
+        ])
+
+
+class TestSettle(unittest.TestCase):
+    """Regression: on real hardware, a just-dispatched command's own
+    echo/result can arrive AFTER a transient '>' that looks identical to
+    the device being idle again - observed live as a preship command
+    going out before the previous one's own "Syntax error" had even
+    arrived. ``settle`` makes the engine wait for more bytes before
+    trusting a ``crlf=True`` match and re-scan, so a fuller message that
+    arrives during the wait (like a rejection) wins over the stale,
+    premature match.
+    """
+
+    def test_delayed_rejection_wins_over_premature_prompt(self):
+        rejected = Rule("rejected", rb"ERROR[\s\S]*?[\r\n]>\s*$", None,
+                        terminal=True, fail=True)
+        dispatch = Rule("dispatch", rb"[\r\n]>\s*$", "next command",
+                        crlf=True)
+        ser = DelayedSerial(first=b"\r\n> ",
+                            later=b"\r\nERROR: bad command\r\n> ")
+        session = ExpectSession(ser, [rejected, dispatch],
+                                overall_timeout=5, idle_timeout=2,
+                                settle=0.05)
+        result = session.run()
+        self.assertFalse(result.ok, msg=f"{result!r} fired={result.fired}")
+        self.assertEqual(result.reason, "rejected")
+        self.assertNotIn("dispatch", result.fired)
+
+    def test_settle_zero_fires_on_the_premature_prompt_immediately(self):
+        # settle=0 is the default used by every other test in this file
+        # (FakeSerial delivers whole scripted steps atomically, so there
+        # is no real transmission gap to wait out) - it must not wait at
+        # all, firing on the first match exactly like before this option
+        # existed.
+        rejected = Rule("rejected", rb"ERROR[\s\S]*?[\r\n]>\s*$", None,
+                        terminal=True, fail=True)
+        dispatch = Rule("dispatch", rb"[\r\n]>\s*$", "next command",
+                        crlf=True, max_fires=1)
+        ser = DelayedSerial(first=b"\r\n> ",
+                            later=b"\r\nERROR: bad command\r\n> ")
+        session = ExpectSession(ser, [rejected, dispatch],
+                                overall_timeout=1, idle_timeout=0.5)
+        session.run()
+        self.assertTrue(any(b"next command" in w for w in ser.writes),
+                        msg=f"dispatch never fired: {ser.writes!r}")
+
 
 class TestCaptureCommand(unittest.TestCase):
     def test_strips_echo_and_prompt(self):
@@ -593,6 +1109,7 @@ class TestCaptureCommand(unittest.TestCase):
              b"> ",                                               None),
         ])
         out = capture_command(ser, "show managers", timeout=5, quiet=0.05)
+        self.assertEqual(ser.writes[:2], [b"\x03", b"show managers\r\n"])
         self.assertEqual(out,
                          "Host                      : 198.51.100.10\n"
                          "Registration              : pending")
@@ -605,6 +1122,30 @@ class TestCaptureCommand(unittest.TestCase):
         ])
         out = capture_command(ser, "show version", timeout=5, quiet=0.05)
         self.assertEqual(out, "line one\n\nline two")
+
+    def test_strips_ansi_escapes(self):
+        # Reverse-video highlighting (e.g. around a duplicate-IP warning)
+        # and redraw sequences must not leak into the saved capture text.
+        ser = FakeSerial([
+            (b"", b"show network"),
+            (b"show network\r\n"
+             b"Address                   : \x1b[7m192.168.1.2\x1b[m\r\n"
+             b"\x1b[K> ",                                          None),
+        ])
+        out = capture_command(ser, "show network", timeout=5, quiet=0.05)
+        self.assertEqual(out, "Address                   : 192.168.1.2")
+
+    def test_does_not_cut_off_a_mid_output_pause(self):
+        # A show command can legitimately go quiet for a moment between
+        # sections (e.g. show network probing per-interface link state)
+        # longer than a too-short grace period would tolerate; that pause
+        # must not be mistaken for the device being done and truncate
+        # the capture before the rest of the output arrives.
+        ser = DelayedSerial(
+            first=b"show network\r\nsection one\r\n> ",
+            later=b"\r\nsection two\r\n> ")
+        out = capture_command(ser, "show network", timeout=5, quiet=0.2)
+        self.assertEqual(out, "section one\nsection two")
 
 
 if __name__ == "__main__":

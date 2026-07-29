@@ -63,7 +63,7 @@ class GenerateTab(ttk.Frame):
         # ---- intro ----
         intro = ttk.Frame(self)
         intro.pack(fill="x", padx=10, pady=(10, 0))
-        ttk.Label(intro, text="Generator",
+        ttk.Label(intro, text="Switch Config",
                   style="Sec.TLabel").pack(anchor="w")
         ttk.Label(intro,
                   text="Builds a complete switch configuration from your "
@@ -146,8 +146,11 @@ class GenerateTab(ttk.Frame):
 
         bf = ttk.Frame(center)
         bf.pack(pady=20)
+        ttk.Button(bf, text="Settings",
+                   command=self.app._open_settings_dialog).pack(
+            side="left", padx=(0, 8))
         ttk.Button(bf, text="Next  \u25b6",
-                   command=self._step1_next).pack()
+                   command=self._step1_next).pack(side="left")
 
     # ============================================================ Step 2
     def _build_step2(self):
@@ -481,6 +484,13 @@ class GenerateTab(ttk.Frame):
             state="disabled")
         self.preview.pack(fill="both", expand=True, padx=4, pady=4)
         _attach_context_menu(self.preview)
+
+        # Tracks "Push to Switch..." progress (line-by-line) - the push
+        # itself runs in a separate dialog/thread, which reports back
+        # here via the on_progress callback passed in _push().
+        self.push_progress = ttk.Progressbar(
+            right, orient="horizontal", mode="determinate", maximum=100)
+        self.push_progress.pack(fill="x", padx=4, pady=(0, 4))
 
         # Snap the sash to ~60% of total width on first layout so the
         # form pane starts wide enough for the L3 grids to fit.
@@ -1469,9 +1479,18 @@ class GenerateTab(ttk.Frame):
         if not txt:
             _dialog("Empty", "Generate a config first.")
             return
+        self.push_progress["value"] = 0
         _SerialPushDialog(self.winfo_toplevel(), txt,
                           hostname=self.hostname.get().strip(),
-                          save_path=self._save_path)
+                          save_path=self._save_path,
+                          on_progress=self._on_push_progress)
+
+    def _on_push_progress(self, current, total):
+        try:
+            self.push_progress["value"] = (
+                0 if not total else (current / total) * 100)
+        except tk.TclError:
+            pass
 
     def _copy_section(self, name):
         text = self._sections.get(name, "").strip()

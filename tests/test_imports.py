@@ -33,9 +33,11 @@ class TestImports(unittest.TestCase):
 
     def test_dialog_modules(self):
         from netforge.serial_push import _SerialPushDialog
+        from netforge.ui.settings_dialog import SettingsDialog
         from netforge.ui.theme_editor import _ThemeEditorDialog
         self.assertTrue(callable(_SerialPushDialog))
         self.assertTrue(callable(_ThemeEditorDialog))
+        self.assertTrue(callable(SettingsDialog))
 
     def test_ftd_modules(self):
         from netforge.ftd.console import ExpectSession, initial_setup_rules

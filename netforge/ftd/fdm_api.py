@@ -15,6 +15,7 @@ verification is disabled - this client is for staging a directly attached
 appliance, not for talking across an untrusted network.
 """
 
+import errno
 import json
 import os
 import ssl
@@ -26,6 +27,28 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 API_BASE = "/api/fdm/latest/"
+
+# Windows (WSAENETUNREACH / WSAEHOSTUNREACH) and POSIX (ENETUNREACH /
+# EHOSTUNREACH) spellings of "no route to this host at all" - as opposed
+# to a connection refused/timed out, which means something IS listening
+# (or the network path exists) and it's just not up yet.
+_UNREACHABLE_WINERRORS = frozenset({10051, 10065})
+_UNREACHABLE_ERRNOS = frozenset({errno.ENETUNREACH, errno.EHOSTUNREACH})
+
+
+def _is_host_unreachable(exc):
+    """True if *exc* (or something it wraps) is a host/network-unreachable
+    socket error - almost always means this PC has no network route to
+    the device's management IP (wrong NIC/VLAN, not physically
+    connected), not a problem with the device itself."""
+    node, seen = exc, set()
+    while node is not None and id(node) not in seen:
+        seen.add(id(node))
+        if (getattr(node, "winerror", None) in _UNREACHABLE_WINERRORS
+                or getattr(node, "errno", None) in _UNREACHABLE_ERRNOS):
+            return True
+        node = getattr(node, "__cause__", None) or getattr(node, "reason", None)
+    return False
 
 
 class FdmError(Exception):
@@ -120,7 +143,13 @@ class FdmClient:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise
-                self.log(f"FDM API not ready ({exc}) - retrying, "
+                hint = ""
+                if _is_host_unreachable(exc):
+                    hint = (f" - this usually means this PC has no "
+                           f"network route to {self.host} right now; "
+                           "check it's connected to the same network as "
+                           "the device's management interface")
+                self.log(f"FDM API not ready ({exc}){hint} - retrying, "
                          f"will keep trying for {int(remaining)}s\n")
                 self._sleep_unless_stopped(min(20.0, remaining), stop)
         token = data.get("access_token")
@@ -205,7 +234,8 @@ class FdmClient:
     # ------------------------------------------------- web certificate
     def replace_web_cert(self, name="NetForge-Web-Cert",
                          common_name="netforge", days=1825):
-        """Replace the management web server certificate with a fresh one.
+        """Replace the management web server certificate with a fresh
+        locally-generated one.
 
         Recovery for the expired-cert upgrade failure (CSCwd11825) on
         out-of-box devices: generates a self-signed certificate locally,
@@ -215,6 +245,22 @@ class FdmClient:
         The caller still has to deploy for it to take effect.
         """
         cert_pem, key_pem = _self_signed_pem(common_name, days)
+        return self._upload_and_assign_web_cert(
+            name, cert_pem, key_pem, note=f" (valid {days} days)")
+
+    def upload_web_cert(self, name, cert_pem, key_pem):
+        """Upload a third-party certificate + private key and assign it
+        as the management web server certificate.
+
+        ``cert_pem`` / ``key_pem`` must already be plain, unencrypted
+        PEM text (a passphrase-protected key must be decrypted first -
+        see ``decrypt_private_key_pem``). ``cert_pem`` may include a
+        concatenated CA chain after the leaf certificate. The caller
+        still has to deploy for it to take effect.
+        """
+        return self._upload_and_assign_web_cert(name, cert_pem, key_pem)
+
+    def _upload_and_assign_web_cert(self, name, cert_pem, key_pem, note=""):
         data = self._request("GET", "object/internalcertificates?limit=100")
         items = [it for it in (data.get("items") or []) if it]
         taken = {it.get("name") for it in items}
@@ -233,8 +279,7 @@ class FdmClient:
             payload["certType"] = "UPLOAD"
         cert_obj = self._request("POST", "object/internalcertificates",
                                  payload)
-        self.log(f"Created internal certificate '{name}' "
-                 f"(valid {days} days)\n")
+        self.log(f"Created internal certificate '{name}'{note}\n")
 
         data = self._request("GET",
                              "devicesettings/default/webuicertificates")
@@ -255,6 +300,48 @@ class FdmClient:
         self.log("Management web server set to the new certificate - "
                  "deploy required to take effect\n")
         return result
+
+    def web_cert_is_expired(self):
+        """Best-effort check of whether the management web server
+        certificate has already expired (the cause of the "certificate
+        has already expired" upgrade failure, Cisco CSCwd11825).
+
+        Returns True/False, or None if the check couldn't be completed
+        (missing assignment, the object doesn't expose its PEM content
+        on this build, or the 'cryptography' package isn't installed) -
+        callers should treat None as "unknown" and not block on it.
+        """
+        try:
+            data = self._request(
+                "GET", "devicesettings/default/webuicertificates")
+            items = data.get("items")
+            if not items:
+                return None
+            cert_ref = (items[0] or {}).get("certificate") or {}
+            cert_id = cert_ref.get("id")
+            if not cert_id:
+                return None
+            cert_obj = self._request(
+                "GET", f"object/internalcertificates/{cert_id}")
+        except FdmError:
+            return None
+        cert_pem = cert_obj.get("cert") or cert_obj.get("certContents")
+        if not cert_pem:
+            return None
+        try:
+            from cryptography import x509
+        except ImportError:
+            return None
+        try:
+            cert = x509.load_pem_x509_certificate(cert_pem.encode())
+        except ValueError:
+            return None
+        try:
+            not_after = cert.not_valid_after_utc
+        except AttributeError:
+            # cryptography < 42 has no timezone-aware accessor.
+            not_after = cert.not_valid_after.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) >= not_after
 
     # ---------------------------------------------------------- deploy
     def deploy(self, poll_interval=10, timeout=1800, progress=None,
@@ -442,6 +529,33 @@ def _self_signed_pem(common_name, days):
         serialization.PrivateFormat.TraditionalOpenSSL,
         serialization.NoEncryption()).decode()
     return cert_pem, key_pem
+
+
+def decrypt_private_key_pem(key_pem, passphrase):
+    """Return an unencrypted PEM private key.
+
+    FDM's certificate-upload API expects the private key in the clear,
+    so a passphrase-protected third-party key has to be decrypted
+    locally first. ``passphrase`` may be blank for a key that isn't
+    encrypted.
+    """
+    try:
+        from cryptography.hazmat.primitives import serialization
+    except ImportError as exc:
+        raise FdmError(
+            "The 'cryptography' package is required to process a "
+            "private key. Install it with:  pip install cryptography"
+        ) from exc
+    password = passphrase.encode() if passphrase else None
+    try:
+        key = serialization.load_pem_private_key(
+            key_pem.encode(), password=password)
+    except (TypeError, ValueError) as exc:
+        raise FdmError(f"Could not read the private key: {exc}") from exc
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption()).decode()
 
 
 def _error_detail(exc):

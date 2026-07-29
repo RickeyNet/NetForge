@@ -16,19 +16,13 @@ from netforge.data.storage import (
     merge_bundled_data,
     save_json,
 )
-from netforge.tabs import (
-    BaseTab,
-    FtdTab,
-    GenerateTab,
-    GuideTab,
-    ModelsTab,
-    ProfilesTab,
-    RolesTab,
-)
+from netforge.tabs import FtdTab, GenerateTab, GuideTab
 from netforge.ui.helpers import _ask, _dialog
+from netforge.ui.settings_dialog import SettingsDialog
 from netforge.ui.theme import (
     C,
     THEMES,
+    _DEFAULT_THEME_ID,
     _load_theme,
     _save_theme,
     apply_theme,
@@ -73,9 +67,9 @@ class App:
         file_mb = tk.Menubutton(self.menubar_frame, text="File", **menu_kw)
         file_mb.pack(side="left")
         file_menu = tk.Menu(file_mb, **drop_kw)
-        file_menu.add_command(label="Export Settings...",
+        file_menu.add_command(label="Export ALL Settings...",
                               command=self._export_settings)
-        file_menu.add_command(label="Import Settings...",
+        file_menu.add_command(label="Import ALL Settings...",
                               command=self._import_settings)
         file_menu.add_separator()
         self._recent_profiles_menu = tk.Menu(file_menu, **drop_kw)
@@ -125,46 +119,44 @@ class App:
         self.nb = ttk.Notebook(root)
         self.nb.pack(fill="both", expand=True, padx=5, pady=5)
 
-        self.gen_tab = GenerateTab(self.nb, self)
-        self.nb.add(self.gen_tab,  text="  Generator  ")
+        # Switch Models / Interface Roles / Site Profiles / Base Settings
+        # live in the Settings popup (see _open_settings_dialog), built
+        # fresh the first time it's opened - not created here.
+        self.models_tab   = None
+        self.roles_tab    = None
+        self.profiles_tab = None
+        self.base_tab     = None
 
-        self.models_tab   = ModelsTab(self.nb, self)
-        self.roles_tab    = RolesTab(self.nb, self)
-        self.profiles_tab = ProfilesTab(self.nb, self)
-        self.base_tab     = BaseTab(self.nb, self)
-        self.ftd_tab      = FtdTab(self.nb, self)
-        self.nb.add(self.ftd_tab,      text="  Provisioner  ")
-        self.nb.add(self.models_tab,   text="  Switch Models  ")
-        self.nb.add(self.roles_tab,    text="  Interface Roles  ")
-        self.nb.add(self.profiles_tab, text="  Site Profiles  ")
-        self.nb.add(self.base_tab,     text="  Base Settings  ")
+        self.gen_tab = GenerateTab(self.nb, self)
+        self.nb.add(self.gen_tab,  text="  Switch Config  ")
+
+        self.ftd_tab = FtdTab(self.nb, self)
+        self.nb.add(self.ftd_tab,      text="  Firewall Config  ")
         self.nb.add(GuideTab(self.nb, self), text="  How-To Guide  ")
 
         self._install_shortcuts()
 
     # ---- keyboard shortcuts ------------------------------------------
-    # Tab order matches self.nb: 0=Generator, 1=Provisioner, 2=Models,
-    # 3=Roles, 4=Profiles, 5=Base, 6=Guide.
+    # Tab order matches self.nb: 0=Switch Config, 1=Firewall Config,
+    # 2=Guide. Switch Models / Interface Roles / Site Profiles / Base
+    # Settings live in the Settings popup (see _open_settings_dialog).
     _SHORTCUTS = [
-        ("Ctrl+1",       "Jump to Generator tab"),
-        ("Ctrl+2",       "Jump to Provisioner tab"),
-        ("Ctrl+3",       "Jump to Switch Models tab"),
-        ("Ctrl+4",       "Jump to Interface Roles tab"),
-        ("Ctrl+5",       "Jump to Site Profiles tab"),
-        ("Ctrl+6",       "Jump to Base Settings tab"),
-        ("Ctrl+7",       "Jump to How-To Guide tab"),
+        ("Ctrl+1",       "Jump to Switch Config tab"),
+        ("Ctrl+2",       "Jump to Firewall Config tab"),
+        ("Ctrl+3",       "Jump to How-To Guide tab"),
         ("Ctrl+S",       "Save the active editor "
                          "(Model / Role / Profile / Base / Config)"),
-        ("Ctrl+G",       "Generate config (switches to Generate tab first)"),
+        ("Ctrl+G",       "Generate config (switches to Switch Config tab "
+                         "first)"),
         ("Ctrl+Shift+C", "Copy generated config to clipboard"),
-        ("Ctrl+Right",   "Wizard: advance to next step (Generate tab)"),
-        ("Ctrl+Left",    "Wizard: go back one step (Generate tab)"),
+        ("Ctrl+Right",   "Wizard: advance to next step (Switch Config tab)"),
+        ("Ctrl+Left",    "Wizard: go back one step (Switch Config tab)"),
         ("F1",           "Show this shortcut list"),
     ]
 
     def _install_shortcuts(self):
         r = self.root
-        for i in range(7):
+        for i in range(3):
             r.bind_all(f"<Control-Key-{i+1}>",
                        lambda _e, idx=i: self._sc_select_tab(idx))
         r.bind_all("<Control-s>",      lambda _e: self._sc_save())
@@ -295,7 +287,7 @@ class App:
 
     def _export_settings(self):
         if not _ask(
-                "Export Settings",
+                "Export ALL Settings",
                 "This ZIP will contain your profiles and base settings "
                 "in plain text, including any credentials you've entered "
                 "(enable secrets, local user passwords, SNMP communities, "
@@ -335,7 +327,7 @@ class App:
                             "warning")
                     return
                 if not _ask(
-                        "Import Settings",
+                        "Import ALL Settings",
                         f"This will overwrite your current settings:\n\n"
                         f"  {', '.join(valid)}\n\n"
                         "Continue?"):
@@ -544,32 +536,36 @@ class App:
         return resolve_base(self.base, name)
 
     def _rebuild_tabs(self):
-        """Destroy and recreate all tabs to reflect imported data or theme."""
+        """Destroy and recreate all tabs to reflect imported data or theme.
+
+        The Settings popup (Switch Models / Interface Roles / Site
+        Profiles / Base Settings) is modal, so it can't be open while
+        this runs - it always builds fresh tabs from current data the
+        next time it's opened, so its cached references are just reset
+        here rather than rebuilt.
+        """
         for tab in list(self.nb.tabs()):
             w = self.root.nametowidget(tab)
             self.nb.forget(w)
             w.destroy()
 
-        self.gen_tab      = GenerateTab(self.nb, self)
-        self.models_tab   = ModelsTab(self.nb, self)
-        self.roles_tab    = RolesTab(self.nb, self)
-        self.profiles_tab = ProfilesTab(self.nb, self)
-        self.base_tab     = BaseTab(self.nb, self)
-        self.ftd_tab      = FtdTab(self.nb, self)
+        self.models_tab   = None
+        self.roles_tab    = None
+        self.profiles_tab = None
+        self.base_tab     = None
 
-        self.nb.add(self.gen_tab,      text="  Generator  ")
-        self.nb.add(self.ftd_tab,      text="  Provisioner  ")
-        self.nb.add(self.models_tab,   text="  Switch Models  ")
-        self.nb.add(self.roles_tab,    text="  Interface Roles  ")
-        self.nb.add(self.profiles_tab, text="  Site Profiles  ")
-        self.nb.add(self.base_tab,     text="  Base Settings  ")
+        self.gen_tab = GenerateTab(self.nb, self)
+        self.ftd_tab = FtdTab(self.nb, self)
+
+        self.nb.add(self.gen_tab,      text="  Switch Config  ")
+        self.nb.add(self.ftd_tab,      text="  Firewall Config  ")
         self.nb.add(GuideTab(self.nb, self), text="  How-To Guide  ")
         self.nb.select(0)
 
     @staticmethod
     def _current_theme_id():
         saved = load_json("theme.json", {})
-        return saved.get("theme", "default")
+        return saved.get("theme", _DEFAULT_THEME_ID)
 
     def _build_theme_menu(self):
         """Build (or rebuild) the Theme drop-down, including custom themes."""
@@ -599,6 +595,9 @@ class App:
 
     def _open_theme_editor(self):
         _ThemeEditorDialog(self, on_close=self._build_theme_menu)
+
+    def _open_settings_dialog(self):
+        SettingsDialog(self)
 
     def _refresh_menubar_colors(self):
         """Re-apply current C colours to every widget in the menu bar."""

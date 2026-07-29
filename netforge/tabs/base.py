@@ -12,7 +12,9 @@ from netforge.ui.helpers import (
     _autosize_textarea,
     _copy_name,
     _dialog,
+    _export_checked,
     _field,
+    _import_items,
     _section,
     _textarea,
     _toggle_hidden_batch,
@@ -49,11 +51,17 @@ class BaseTab(ttk.Frame):
         left = ttk.Frame(paned); paned.add(left, weight=0)
         ttk.Label(left, text="Base Settings",
                   style="Sec.TLabel").pack(anchor="w", padx=4, pady=4)
+        hide_row = ttk.Frame(left)
+        hide_row.pack(fill="x", padx=4)
         self.show_hidden = tk.BooleanVar(value=False)
-        ttk.Checkbutton(left, text="Show hidden",
+        ttk.Checkbutton(hide_row, text="Show hidden",
                         variable=self.show_hidden,
-                        command=self._refresh
-                        ).pack(anchor="w", padx=4)
+                        command=self._refresh).pack(side="left")
+        self.select_all_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(hide_row, text="Select All",
+                        variable=self.select_all_var,
+                        command=self._on_select_all).pack(
+            side="left", padx=(12, 0))
         self.lb = _CheckList(left, on_click=self._on_select)
         self.lb.pack(fill="both", expand=True, padx=4, pady=4)
         bf = ttk.Frame(left); bf.pack(fill="x", padx=4, pady=4)
@@ -63,6 +71,15 @@ class BaseTab(ttk.Frame):
         ttk.Button(bf, text="Hide",       command=self._toggle_hide).pack(side="left", padx=2)
         ttk.Button(bf, text="Delete",     command=self._delete,
                    style="Del.TButton").pack(side="left", padx=2)
+        bf2 = ttk.Frame(left); bf2.pack(fill="x", padx=4, pady=(0, 4))
+        ttk.Button(bf2, text="Export...",
+                   command=lambda: _export_checked(
+                       self, "base_sets", "base set")).pack(
+            side="left", padx=2)
+        ttk.Button(bf2, text="Import...",
+                   command=lambda: _import_items(
+                       self, "base_sets", "base set")).pack(
+            side="left", padx=2)
 
         # -- right: editor --
         # Wrapper holds a sticky search bar (top), the scrolling form
@@ -321,6 +338,12 @@ class BaseTab(ttk.Frame):
         for n in names:
             if self.app.is_hidden("base_sets", n):
                 self.lb.set_dim(n, True)
+        # populate() rebuilds fresh (unchecked) item vars - keep the
+        # "Select All" checkbox from looking checked when nothing is.
+        self.select_all_var.set(False)
+
+    def _on_select_all(self):
+        self.lb.set_all_checked(self.select_all_var.get())
 
     def _toggle_hide(self):
         _toggle_hidden_batch(self, "base_sets", "base set")

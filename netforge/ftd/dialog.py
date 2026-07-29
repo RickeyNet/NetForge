@@ -1,7 +1,9 @@
 """FTD setup tab: pre-stage (day-0 wizard + FDM API) and pre-ship."""
 
+import os
 import re
 import threading
+import time
 import tkinter as tk
 from datetime import datetime
 from tkinter import ttk, filedialog
@@ -21,8 +23,12 @@ from netforge.ui.helpers import (
     _dialog,
     _scrolled_text,
 )
+from netforge.ui.win_theme import _apply_icon
 from netforge.ftd.console import (
+    CHANGE_IP_IDLE_TIMEOUT,
+    CHANGE_IP_TIMEOUT,
     ERASE_TIMEOUT,
+    LOGIN_RULE_NAMES,
     PRESHIP_CAPTURE_CMDS,
     PRESHIP_IDLE_TIMEOUT,
     PRESHIP_TIMEOUT,
@@ -31,13 +37,19 @@ from netforge.ftd.console import (
     ExpectSession,
     capture_command,
     capture_login_rules,
+    change_mgmt_ip_rules,
     erase_config_rules,
     initial_setup_rules,
     preship_rules,
 )
-from netforge.ftd.fdm_api import FdmClient, FdmError, FdmStopped
+from netforge.ftd.fdm_api import (
+    FdmClient,
+    FdmError,
+    FdmStopped,
+    decrypt_private_key_pem,
+)
 from netforge.push_errors import LineErrorScanner
-from netforge.validate import field_errors
+from netforge.validate import field_errors, subnet_error
 
 
 class FtdTab(ttk.Frame):
@@ -109,7 +121,7 @@ class FtdTab(ttk.Frame):
         inner = ttk.Frame(self, padding=(16, 12, 16, 14))
         inner.pack(fill="both", expand=True)
 
-        ttk.Label(inner, text="Provisioner",
+        ttk.Label(inner, text="Firewall Config",
                   style="Sec.TLabel").pack(anchor="w")
         ttk.Label(inner,
                   text="Provisions Cisco Firepower Threat Defense (FTD) "
@@ -165,14 +177,25 @@ class FtdTab(ttk.Frame):
 
         nb = ttk.Notebook(left)
         nb.pack(fill="x")
+        self._provision_nb = nb
         self._build_console_tab(nb)
         self._build_fdm_tab(nb)
         self._build_preship_tab(nb)
+        # ttk.Notebook otherwise sizes itself to its tallest tab (Location
+        # Config, with many more fields) even while a shorter one (Initial
+        # Console Config) is showing - that dead space then makes the
+        # ScrollFrame think the column needs to scroll. Shrink the
+        # notebook to match whichever tab is actually selected.
+        nb.bind("<<NotebookTabChanged>>", self._resize_provision_nb)
+        self.after_idle(self._resize_provision_nb)
         # Built after the tabs (their fields must exist), but shown with
         # the connection settings since a profile spans every tab.
         self._build_profile_bar(left, before=nb)
-        self._action_btns = (self.setup_btn, self.erase_btn,
-                             self.eula_btn, self.deploy_btn,
+        # actions_run_btn is deliberately NOT here - like stop_btn, it
+        # must stay clickable while busy (it doubles as a Stop trigger).
+        self._action_btns = (self.setup_btn, self.change_ip_btn,
+                             self.erase_btn,
+                             self.actions_mb,
                              self.webcert_btn, self.upgrade_btn,
                              self.preship_btn, self.capture_btn)
 
@@ -196,18 +219,32 @@ class FtdTab(ttk.Frame):
         ttk.Label(status_row, textvariable=self.status_var,
                   style="Hint.TLabel").pack(side="left")
 
-        bf = ttk.Frame(left)
-        bf.pack(fill="x", pady=(6, 0))
-        self.stop_btn = ttk.Button(bf, text="Stop Operation",
-                                   command=self._stop, state="disabled")
-        self.stop_btn.pack(side="left")
-        ttk.Label(bf, text="(active only while an operation is running)",
-                  style="Hint.TLabel").pack(side="left", padx=(8, 0))
-
         # ---- transcript (right column) ----
-        ttk.Label(right, text="Transcript",
-                  style="Sec.TLabel").pack(anchor="w", padx=(8, 0),
-                                           pady=(0, 2))
+        # Stop Config Upload lives here (not the left column) so the left
+        # column's height doesn't depend on it - keeps short sub-tabs
+        # from needing to scroll on a smaller screen. Centered (not
+        # right-anchored) so the buttons can't get pushed off-screen
+        # when this column is narrow.
+        trans_hdr = ttk.Frame(right)
+        trans_hdr.pack(fill="x", padx=(8, 0), pady=(0, 4))
+        ttk.Label(trans_hdr, text="Transcript",
+                  style="Sec.TLabel").pack(anchor="center")
+        btn_row = ttk.Frame(trans_hdr)
+        btn_row.pack(anchor="center", pady=(4, 0))
+        stop_col = ttk.Frame(btn_row)
+        stop_col.pack(side="left")
+        self.stop_btn = ttk.Button(stop_col, text="Stop Config Upload",
+                                   command=self._stop, state="disabled")
+        self.stop_btn.pack(anchor="center")
+        ttk.Label(stop_col, text="(active only while running)",
+                  style="Hint.TLabel").pack(anchor="center", pady=(2, 0))
+        # anchor="n": stop_col is taller than this button alone (it has
+        # the hint label below Stop Config Upload), and pack centers by
+        # default - without this, Copy Transcript would sit lower than
+        # Stop Config Upload instead of lining up with it.
+        ttk.Button(btn_row, text="Copy Transcript",
+                   command=self._copy_transcript).pack(
+            side="left", padx=(8, 0), anchor="n")
         self.log = _scrolled_text(
             right, height=10, width=60, wrap="word",
             font=("Consolas", 9),
@@ -216,6 +253,17 @@ class FtdTab(ttk.Frame):
         self.log.pack(fill="both", expand=True, padx=(8, 0))
         self.log.configure(state="disabled")
         _attach_context_menu(self.log)
+
+        # Progress bar for whatever's currently being pushed to the
+        # device. Determinate with a real percentage where one exists
+        # (firmware upload, byte-counted); indeterminate ("busy") for
+        # everything else (console rule flows, deploy polling, etc.) -
+        # there's no reliable way to know in advance how many prompts a
+        # console flow still has left, so a bouncing bar is the honest
+        # answer rather than a fabricated percentage.
+        self.push_progress = ttk.Progressbar(
+            right, orient="horizontal", mode="determinate", maximum=100)
+        self.push_progress.pack(fill="x", padx=(8, 0), pady=(6, 0))
 
         self._refresh_ports()
         # Snap the divider once on first layout so the controls column
@@ -245,6 +293,21 @@ class FtdTab(ttk.Frame):
         except Exception:
             pass
 
+    def _resize_provision_nb(self, _evt=None):
+        """Shrink the pre-stage/pre-ship sub-notebook to fit whichever tab
+        is currently selected, instead of ttk's default of sizing to the
+        tallest tab (see the comment where this is bound in _build_ui).
+        """
+        try:
+            cur = self._provision_nb.select()
+            if not cur:
+                return
+            tab = self._provision_nb.nametowidget(cur)
+            tab.update_idletasks()
+            self._provision_nb.configure(height=tab.winfo_reqheight())
+        except tk.TclError:
+            pass
+
     def _grid_field(self, parent, row, label, default="", show=None,
                     hint=""):
         ttk.Label(parent, text=label, width=22, anchor="w").grid(
@@ -261,7 +324,7 @@ class FtdTab(ttk.Frame):
 
     def _build_console_tab(self, nb):
         tab = ttk.Frame(nb, padding=(10, 8))
-        nb.add(tab, text="1. Pre-Stage: Console (serial)")
+        nb.add(tab, text="1. Initial Console Config")
 
         self.user_e    = self._grid_field(tab, 0, "Username", "admin")
         self.cur_pw_e  = self._grid_field(tab, 1, "Current Password",
@@ -287,11 +350,19 @@ class FtdTab(ttk.Frame):
         self.setup_btn = ttk.Button(bf, text="Run Initial Setup",
                                     command=self._start_initial_setup)
         self.setup_btn.pack(side="left")
+        self.change_ip_btn = ttk.Button(
+            bf, text="Change Management IP...",
+            command=self._start_change_ip)
+        self.change_ip_btn.pack(side="left", padx=8)
         self.erase_btn = ttk.Button(bf, text="Erase Configuration...",
                                     command=self._start_erase)
-        self.erase_btn.pack(side="left", padx=8)
+        self.erase_btn.pack(side="left")
         ttk.Label(tab,
-                  text="Erase = recovery for login-loop / 'FTD service "
+                  text="Change Management IP = fix a wrong IP/mask/"
+                       "gateway on an already-provisioned device without "
+                       "erasing it (the day-0 wizard only runs once, so "
+                       "re-running Initial Setup won't apply a new IP). "
+                       "Erase = recovery for login-loop / 'FTD service "
                        "not installed' (paperclip-reset first, then run).",
                   style="Hint.TLabel", wraplength=560,
                   justify="left").grid(
@@ -299,7 +370,7 @@ class FtdTab(ttk.Frame):
 
     def _build_fdm_tab(self, nb):
         tab = ttk.Frame(nb, padding=(10, 8))
-        nb.add(tab, text="2. Pre-Stage: FDM (network)")
+        nb.add(tab, text="2. Initial FDM Config")
 
         self.fdm_ip_e   = self._grid_field(tab, 0, "Device IP",
                                            hint="(management IP from "
@@ -321,18 +392,37 @@ class FtdTab(ttk.Frame):
         bf = ttk.Frame(tab)
         bf.grid(row=4, column=0, columnspan=3, sticky="w",
                 padx=4, pady=(8, 2))
-        self.eula_btn = ttk.Button(
-            bf, text="Accept EULA + 90-Day Eval",
-            command=lambda: self._start_fdm("eula"))
-        self.eula_btn.pack(side="left")
-        self.deploy_btn = ttk.Button(
-            bf, text="Deploy Now",
-            command=lambda: self._start_fdm("deploy"))
-        self.deploy_btn.pack(side="left", padx=8)
-        self.webcert_btn = ttk.Button(
-            bf, text="Fix Web Cert (Expired)",
+        self.act_eula_var   = tk.IntVar(value=1)
+        self.act_eval_var   = tk.IntVar(value=1)
+        self.act_deploy_var = tk.IntVar(value=1)
+        self._actions_popup = None
+        # A real Menubutton (not a plain Button) so its dropdown arrow
+        # matches Fix Web Cert's pixel-for-pixel - but no menu is ever
+        # assigned; the click is intercepted below and "break" stops it
+        # from posting a native tk.Menu, whose checkbuttons close the
+        # menu on every click (bad for ticking multiple boxes). Our own
+        # popup opens instead and stays open until you click elsewhere
+        # or the Actions button again.
+        self.actions_mb = ttk.Menubutton(bf, text="Actions")
+        self.actions_mb.bind("<Button-1>", self._on_actions_button_click)
+        self.actions_mb.pack(side="left")
+        self.actions_run_btn = ttk.Button(
+            bf, text="RUN", style="Run.TButton", width=6,
+            command=self._on_run_stop_click)
+        self.actions_run_btn.pack(side="left", padx=(4, 0))
+        self.webcert_btn = ttk.Menubutton(bf, text="Fix Web Cert (Expired)")
+        webcert_menu = tk.Menu(self.webcert_btn, tearoff=False,
+                               bg=C["bg2"], fg=C["fg"],
+                               activebackground=C["border"],
+                               activeforeground=C["fg"])
+        webcert_menu.add_command(
+            label="Create Local Cert",
             command=lambda: self._start_fdm("webcert"))
-        self.webcert_btn.pack(side="left")
+        webcert_menu.add_command(
+            label="Add Third-Party Cert...",
+            command=self._open_third_party_cert_dialog)
+        self.webcert_btn["menu"] = webcert_menu
+        self.webcert_btn.pack(side="left", padx=(8, 0))
         self.upgrade_btn = ttk.Button(
             bf, text="Upload Firmware & Upgrade",
             command=lambda: self._start_fdm("upgrade"))
@@ -342,21 +432,31 @@ class FtdTab(ttk.Frame):
                   text="FDM takes ~10 minutes to come up after the "
                        "console setup finishes; these actions wait and "
                        "retry for up to 10 minutes, so it is safe to "
-                       "click right away. The upgrade installs and "
-                       "reboots on its own (~45 minutes); the API drops "
-                       "mid-upgrade, which is normal. Fix Web Cert is "
-                       "the recovery for an upgrade that fails with "
+                       "click right away. Actions opens a checklist that "
+                       "stays open while you tick Accept EULA / Check "
+                       "the 90-Day Eval / Run Initial Deployment as "
+                       "needed (each is safe to repeat if already done) "
+                       "- click Actions again or click elsewhere to "
+                       "close it, then click RUN. RUN turns into a "
+                       "red STOP button while it's running - same as "
+                       "Stop Config Upload. The upgrade "
+                       "installs and reboots on its own (~45 minutes); "
+                       "the API drops mid-upgrade, which is normal. Fix "
+                       "Web Cert is the recovery for an upgrade that "
+                       "fails with "
                        "'certificate has already expired' (out-of-box "
-                       "7.0.1): it creates a fresh self-signed web "
-                       "certificate, assigns it, and deploys - then "
-                       "run the upgrade again.",
+                       "7.0.1): 'Create Local Cert' generates a fresh "
+                       "self-signed web certificate, assigns it, and "
+                       "deploys - then run the upgrade again. "
+                       "'Add Third-Party Cert' uploads a CA-issued "
+                       "certificate and key instead.",
                   style="Hint.TLabel", wraplength=560,
                   justify="left").grid(
             row=5, column=0, columnspan=3, sticky="w", padx=4)
 
     def _build_preship_tab(self, nb):
         tab = ttk.Frame(nb, padding=(10, 8))
-        nb.add(tab, text="3. Pre-Ship (serial)")
+        nb.add(tab, text="3. Location Config")
 
         self.ps_pw_e  = self._grid_field(tab, 0, "Admin Password",
                                          show="*",
@@ -425,7 +525,7 @@ class FtdTab(ttk.Frame):
         bf = ttk.Frame(tab)
         bf.grid(row=16, column=0, columnspan=3, sticky="w",
                 padx=4, pady=(8, 2))
-        self.preship_btn = ttk.Button(bf, text="Run Pre-Ship Config",
+        self.preship_btn = ttk.Button(bf, text="Upload Config",
                                       command=self._start_preship)
         self.preship_btn.pack(side="left")
         self.capture_btn = ttk.Button(
@@ -647,6 +747,15 @@ class FtdTab(ttk.Frame):
         except tk.TclError:
             pass
 
+    def _copy_transcript(self):
+        txt = self.log.get("1.0", "end").strip()
+        if not txt:
+            _dialog("Empty", "The transcript is empty.", "warning")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(txt)
+        _dialog("Copied", "Transcript copied to clipboard.")
+
     def _set_status(self, text):
         if self._closing:
             return
@@ -697,6 +806,11 @@ class FtdTab(ttk.Frame):
         self.stop_btn.configure(state="normal")
         for b in self._action_btns:
             b.configure(state="disabled")
+        self._set_run_stop_appearance(running=True)
+        # Default to a "something's happening" animation; operations
+        # that know a real percentage (e.g. firmware upload) switch it
+        # to determinate themselves via _set_progress_determinate.
+        self._set_progress_indeterminate()
         self._worker = threading.Thread(target=target, args=args,
                                         daemon=True)
         self._worker.start()
@@ -717,12 +831,81 @@ class FtdTab(ttk.Frame):
             self.stop_btn.configure(state="disabled")
             for b in self._action_btns:
                 b.configure(state="normal")
+            self._set_run_stop_appearance(running=False)
+            self._reset_progress()
         except tk.TclError:
             pass
+
+    def _set_progress_indeterminate(self):
+        try:
+            if str(self.push_progress["mode"]) != "indeterminate":
+                self.push_progress.configure(mode="indeterminate")
+                self.push_progress.start(12)
+        except tk.TclError:
+            pass
+
+    def _set_progress_determinate(self, current, total):
+        """Switch to (or update) a real percentage - called from a
+        worker thread, so always go through this rather than touching
+        the widget directly."""
+        try:
+            if str(self.push_progress["mode"]) != "determinate":
+                self.push_progress.stop()
+                self.push_progress.configure(mode="determinate")
+            self.push_progress["value"] = 0 if not total else (
+                current / total) * 100
+        except tk.TclError:
+            pass
+
+    def _reset_progress(self):
+        try:
+            self.push_progress.stop()
+            self.push_progress.configure(mode="determinate")
+            self.push_progress["value"] = 0
+        except tk.TclError:
+            pass
+
+    def _set_run_stop_appearance(self, running):
+        """Flip the Actions RUN/STOP toggle - tied to the same busy
+        state as Stop Config Upload, just with its own look: green
+        "RUN" (click to start the checked Actions) while idle, red
+        "STOP" (click to stop whatever's running - not just Actions)
+        while busy."""
+        try:
+            if running:
+                self.actions_run_btn.configure(text="STOP",
+                                              style="Del.TButton")
+            else:
+                self.actions_run_btn.configure(text="RUN",
+                                              style="Run.TButton")
+        except tk.TclError:
+            pass
+
+    def _on_run_stop_click(self):
+        if self._busy:
+            self._stop()
+        else:
+            self._start_actions()
 
     def _stop(self):
         self._stop_flag = True
         self._set_status("Stopping...")
+
+    @staticmethod
+    def _clear_stale_line(ser):
+        """Send Ctrl-C so a command left sitting unsubmitted on the
+        device's CLI line (see Rule's crlf option) doesn't linger past
+        this session closing. Without this, a syntax error or a stop
+        mid-command can leave a stale, half-typed line waiting at the
+        prompt - the next reconnect (this app or someone at a real
+        terminal) then either types onto the end of it or has it
+        silently rejected. Best-effort: the port may already be in a
+        bad state by the time we're closing it.
+        """
+        try:
+            ser.write(b"\x03")
+        except Exception:
+            pass
 
     def _on_destroy(self, event):
         # <Destroy> bubbles up from child widgets; act only on the tab
@@ -732,6 +915,7 @@ class FtdTab(ttk.Frame):
             return
         self._closing  = True
         self._stop_flag = True
+        self._close_actions_menu()
         # Closing the port unblocks a worker stuck in a serial read/write;
         # the _closing flag silences its callbacks. No blocking join - the
         # worker is a daemon thread, so it dies with the process.
@@ -810,6 +994,11 @@ class FtdTab(ttk.Frame):
         if fmt:
             _dialog("Invalid Values", "- " + "\n- ".join(fmt), "warning")
             return
+        sn_err = subnet_error("Management network", a["ip"], a["netmask"],
+                              a["gateway"])
+        if sn_err:
+            _dialog("Invalid Values", "- " + sn_err, "warning")
+            return
         rules = initial_setup_rules(a)
         # Pre-fill the FDM tab so step 2 is one click away.
         self.fdm_ip_e.delete(0, "end")
@@ -819,6 +1008,50 @@ class FtdTab(ttk.Frame):
         self._begin(self._run_console,
                     (port, self._baud(), rules, "Initial setup",
                      SETUP_TIMEOUT, SETUP_IDLE_TIMEOUT))
+
+    def _start_change_ip(self):
+        """Fix a wrong management IP/mask/gateway on a device that has
+        already completed the day-0 wizard - see change_mgmt_ip_rules()
+        for why re-running Initial Setup can't do this."""
+        port = self._selected_port()
+        if port is None:
+            return
+        a = self._console_answers()
+        missing = [k for k in ("current_password", "ip", "netmask",
+                               "gateway") if not a[k]]
+        if missing:
+            _dialog("Missing Fields",
+                    "Fill in: " + ", ".join(
+                        m.replace("_", " ") for m in missing),
+                    "warning")
+            return
+        bad = self._non_ascii_fields(a)
+        if bad:
+            _dialog("Non-ASCII Characters",
+                    "The console only accepts ASCII. Fix: " + ", ".join(
+                        b.replace("_", " ") for b in bad),
+                    "warning")
+            return
+        fmt = field_errors([
+            ("Management IP", a["ip"],      "ip"),
+            ("Netmask",       a["netmask"], "mask"),
+            ("Gateway",       a["gateway"], "ip"),
+        ])
+        if fmt:
+            _dialog("Invalid Values", "- " + "\n- ".join(fmt), "warning")
+            return
+        sn_err = subnet_error("Management network", a["ip"], a["netmask"],
+                              a["gateway"])
+        if sn_err:
+            _dialog("Invalid Values", "- " + sn_err, "warning")
+            return
+        rules = change_mgmt_ip_rules(a)
+        # Keep the FDM tab's device IP in sync with the corrected address.
+        self.fdm_ip_e.delete(0, "end")
+        self.fdm_ip_e.insert(0, a["ip"])
+        self._begin(self._run_console,
+                    (port, self._baud(), rules, "Change management IP",
+                     CHANGE_IP_TIMEOUT, CHANGE_IP_IDLE_TIMEOUT))
 
     def _start_erase(self):
         port = self._selected_port()
@@ -856,12 +1089,90 @@ class FtdTab(ttk.Frame):
         if scanner.errors:
             self._log("\n" + scanner.summary() + "\n")
 
+    def _session_probe_note(self, rule_name):
+        """Log whether the console needed a fresh login or was already
+        sitting at an open, logged-in session (see ExpectSession's
+        on_first_fire - called once, with the very first rule to fire).
+        """
+        if rule_name in LOGIN_RULE_NAMES:
+            self._log("[netforge: no active session found - logging "
+                      "in]\n")
+        else:
+            self._log("[netforge: existing session detected - "
+                      "skipping login]\n")
+
+    def _notify_complete(self, label):
+        """Pop up a small confirmation for operations that don't already
+        end in a save-file dialog (the pre-ship capture flow's save
+        prompt already serves as that confirmation)."""
+        try:
+            self.dlg.after(0, self._show_complete_dialog, label)
+        except Exception:
+            pass  # dialog was destroyed mid-operation
+
+    def _show_complete_dialog(self, label):
+        if self._closing:
+            return
+        # str.title() mangles all-caps acronyms ("IP" -> "Ip"); fix those
+        # back up rather than avoiding title() and losing "Initial Setup"
+        # / "Erase Configuration" style casing for the common case.
+        title = re.sub(r"\bIp\b", "IP", label.title())
+        _dialog(f"{title} Complete", f"{label} finished successfully.")
+
+    _OPEN_TIMEOUT = 8.0
+
+    def _open_port_cancellable(self, port, baud):
+        """Open *port*, but never leave the worker stuck past ~8 seconds.
+
+        A wrong COM port (a virtual/Bluetooth port, or one claimed by
+        another driver) can hang inside pyserial's open() call itself -
+        before any read/write happens, so the normal stop-flag check in
+        the console loop never gets a chance to run and "Stop Config
+        Upload" does nothing. Racing the open in its own daemon thread
+        means a bad port choice costs a few seconds instead of forcing a
+        full app restart; also polls the stop flag so clicking Stop
+        while "Opening..." is shown returns immediately. If the open
+        thread eventually succeeds after we give up on it, the orphaned
+        handle is simply left for the OS/GC - it's never read from or
+        used.
+
+        Returns (serial_object_or_None, error_message_or_None).
+        """
+        box = {}
+
+        def _open():
+            try:
+                box["ser"] = open_console_port(port, baud)
+            except Exception as exc:
+                box["exc"] = exc
+
+        t = threading.Thread(target=_open, daemon=True)
+        t.start()
+        deadline = time.monotonic() + self._OPEN_TIMEOUT
+        while t.is_alive() and time.monotonic() < deadline:
+            if self._stop_flag:
+                return None, "stopped by user"
+            t.join(0.1)
+        if t.is_alive():
+            return None, (f"timed out opening {port} - it may be the "
+                          "wrong port, or a device that isn't "
+                          "responding")
+        if "exc" in box:
+            return None, str(box["exc"])
+        return box.get("ser"), None
+
     def _run_console(self, port, baud, rules, label, timeout,
                      idle_timeout):
         try:
             self._set_status(f"Opening {port} @ {baud}...")
             self._log(f"--- {label}: opening {port} at {baud} baud ---\n")
-            self._ser = open_console_port(port, baud)
+            ser, err = self._open_port_cancellable(port, baud)
+            if err:
+                self._log(f"\n--- {label}: could not open {port}: "
+                          f"{err} ---\n")
+                self._set_status(f"{label} stopped: {err}")
+                return
+            self._ser = ser
             self._set_state("running")
             self._set_status(f"{label} running... watch the transcript")
             scanner = LineErrorScanner()
@@ -869,12 +1180,15 @@ class FtdTab(ttk.Frame):
                 self._ser, rules, log=self._scanning_log(scanner),
                 stop=lambda: self._stop_flag,
                 overall_timeout=timeout,
-                idle_timeout=idle_timeout)
+                idle_timeout=idle_timeout,
+                on_first_fire=self._session_probe_note,
+                settle=1.5)
             result = session.run()
             scanner.flush()
             if result.ok:
                 self._log(f"\n--- {label} finished ({result.reason}) ---\n")
                 self._set_status(f"{label} complete")
+                self._notify_complete(label)
             else:
                 self._log(f"\n--- {label} did not finish: "
                           f"{result.reason} ---\n"
@@ -888,6 +1202,8 @@ class FtdTab(ttk.Frame):
         finally:
             ser, self._ser = self._ser, None
             if ser is not None:
+                if self._stop_flag:
+                    self._clear_stale_line(ser)
                 try:
                     ser.close()
                 except Exception:
@@ -967,6 +1283,7 @@ class FtdTab(ttk.Frame):
         if not capture_only:
             specs = [
                 ("FMC IP",            a["fmc_ip"],  "ip"),
+                ("Registration Key",  a["reg_key"], "alnum"),
                 ("Data interface IP", a["ip"],      "ip"),
                 ("Netmask",           a["netmask"], "mask"),
                 ("Gateway",           a["gateway"], "ip"),
@@ -983,10 +1300,26 @@ class FtdTab(ttk.Frame):
                 _dialog("Invalid Values", "- " + "\n- ".join(fmt),
                         "warning")
                 return
+            sn_errs = []
+            if a["use_data_mgmt"]:
+                e = subnet_error("Data interface", a["ip"], a["netmask"],
+                                 a["gateway"])
+                if e:
+                    sn_errs.append(e)
+            if a["dedicated_mgmt"]:
+                e = subnet_error("Mgmt0", a["mgmt_ip"], a["mgmt_netmask"],
+                                 a["mgmt_gateway"])
+                if e:
+                    sn_errs.append(e)
+            if sn_errs:
+                _dialog("Invalid Values", "- " + "\n- ".join(sn_errs),
+                        "warning")
+                return
         if capture_only:
             rules, label = capture_login_rules(a), "Pre-ship capture"
         else:
-            rules, label = preship_rules(a), "Pre-ship config"
+            rules, label = (preship_rules(a, confirm=self._confirm_overwrite),
+                            "Pre-ship config")
         do_capture = capture_only or bool(self.ps_capture_var.get())
         self._begin(self._run_preship,
                     (port, self._baud(), rules, label, do_capture,
@@ -996,7 +1329,13 @@ class FtdTab(ttk.Frame):
         try:
             self._set_status(f"Opening {port} @ {baud}...")
             self._log(f"--- {label}: opening {port} at {baud} baud ---\n")
-            self._ser = open_console_port(port, baud)
+            ser, err = self._open_port_cancellable(port, baud)
+            if err:
+                self._log(f"\n--- {label}: could not open {port}: "
+                          f"{err} ---\n")
+                self._set_status(f"{label} stopped: {err}")
+                return
+            self._ser = ser
             self._set_state("running")
             self._set_status(f"{label} running... watch the transcript")
             scanner = LineErrorScanner()
@@ -1004,10 +1343,18 @@ class FtdTab(ttk.Frame):
                 self._ser, rules, log=self._scanning_log(scanner),
                 stop=lambda: self._stop_flag,
                 overall_timeout=PRESHIP_TIMEOUT,
-                idle_timeout=PRESHIP_IDLE_TIMEOUT)
+                idle_timeout=PRESHIP_IDLE_TIMEOUT,
+                on_first_fire=self._session_probe_note,
+                settle=1.5)
             result = session.run()
             scanner.flush()
             if not result.ok:
+                if result.reason == "mdi-conflict":
+                    self._log(f"\n--- {label} cancelled: the data "
+                              f"interface was already configured and "
+                              f"you chose not to overwrite it ---\n")
+                    self._set_status(f"{label} cancelled - not overwritten")
+                    return
                 self._log(f"\n--- {label} did not finish: "
                           f"{result.reason} ---\n"
                           f"Steps completed: "
@@ -1017,6 +1364,7 @@ class FtdTab(ttk.Frame):
                 return
             self._log(f"\n--- {label} finished ({result.reason}) ---\n")
             self._report_console_errors(scanner)
+            captured = False
             if do_capture and not self._stop_flag:
                 self._set_status("Capturing device config...")
                 captures = []
@@ -1029,6 +1377,7 @@ class FtdTab(ttk.Frame):
                         stop=lambda: self._stop_flag)
                     captures.append((cmd, out))
                 if captures:
+                    captured = True
                     blob = self._capture_blob(captures)
                     try:
                         self.dlg.after(0, self._prompt_save_captures,
@@ -1036,12 +1385,19 @@ class FtdTab(ttk.Frame):
                     except Exception:
                         pass  # dialog was destroyed mid-operation
             self._set_status(f"{label} complete")
+            # The capture flow's save-file prompt already confirms
+            # completion; only pop up here when there was no capture to
+            # save (and the user didn't stop the run themselves).
+            if not captured and not self._stop_flag:
+                self._notify_complete(label)
         except Exception as exc:
             self._log(f"\nERROR: {exc}\n")
             self._set_status("Error - see transcript")
         finally:
             ser, self._ser = self._ser, None
             if ser is not None:
+                if self._stop_flag:
+                    self._clear_stale_line(ser)
                 try:
                     ser.close()
                 except Exception:
@@ -1054,6 +1410,33 @@ class FtdTab(ttk.Frame):
         sep = "=" * 66
         return "".join(f"{sep}\n {cmd}   ({stamp})\n{sep}\n{out}\n\n"
                        for cmd, out in captures)
+
+    def _confirm_overwrite(self, msg):
+        """Ask a yes/no question and block the calling thread until
+        answered - passed to ``preship_rules`` as its ``confirm``
+        callback, so it's called from the background console worker
+        thread, not the Tk main thread. ``_ask`` creates and waits on a
+        real Tk window, which only the thread driving Tk's event loop may
+        do safely, so the dialog itself is created via ``after(0, ...)``
+        on the main thread while this thread blocks on an Event.
+        """
+        answered = threading.Event()
+        result = {"yes": False}
+
+        def _show():
+            try:
+                result["yes"] = _ask(
+                    "Data Interface Already Configured", msg)
+            finally:
+                answered.set()
+
+        try:
+            self.dlg.after(0, _show)
+        except Exception:
+            # Dialog was destroyed mid-operation - nothing left to ask.
+            return False
+        answered.wait()
+        return result["yes"]
 
     def _prompt_save_captures(self, blob, initial):
         if self._closing:
@@ -1076,6 +1459,82 @@ class FtdTab(ttk.Frame):
         except Exception as exc:
             self._log(f"\nERROR writing capture: {exc}\n", final=True)
 
+    # ----------------------------------------------------- Actions menu
+    def _on_actions_button_click(self, _event):
+        # Runs on the widget-instance bindtag, ahead of Menubutton's own
+        # class binding that would post a (nonexistent) menu - "break"
+        # stops that class binding from ever firing for this click. A
+        # raw <Button-1> binding bypasses ttk's own disabled-state
+        # handling (unlike a plain button's command=), so check it here.
+        if not self.actions_mb.instate(["disabled"]):
+            self._toggle_actions_menu()
+        return "break"
+
+    def _toggle_actions_menu(self):
+        if self._actions_popup is not None and self._actions_popup.winfo_exists():
+            self._close_actions_menu()
+        else:
+            self._open_actions_menu()
+
+    def _open_actions_menu(self):
+        popup = tk.Toplevel(self.dlg)
+        popup.overrideredirect(True)
+        popup.configure(bg=C["border"])
+        inner = tk.Frame(popup, bg=C["bg2"])
+        inner.pack(padx=1, pady=1)
+        for text, var in (
+            ("Accept EULA",             self.act_eula_var),
+            ("Check the 90-Day Eval",   self.act_eval_var),
+            ("Run Initial Deployment",  self.act_deploy_var),
+        ):
+            ttk.Checkbutton(inner, text=text, variable=var,
+                           style="ActionsMenu.TCheckbutton").pack(
+                anchor="w", padx=10, pady=4)
+        x = self.actions_mb.winfo_rootx()
+        y = self.actions_mb.winfo_rooty() + self.actions_mb.winfo_height()
+        popup.geometry(f"+{x}+{y}")
+        # Closes on click-away (focus moves to a different top-level) or
+        # a second click on the Actions button. NOT on clicking a
+        # checkbox: focus_set() below makes the popup itself the focus
+        # holder, and clicking a child checkbutton moves focus to THAT
+        # widget - which fires <FocusOut> on the popup too, even though
+        # focus never actually left it. Defer and check where focus
+        # landed instead of closing on every FocusOut.
+        popup.bind("<FocusOut>",
+                  lambda _e: self.dlg.after(50,
+                                            self._maybe_close_actions_menu))
+        popup.focus_set()
+        self._actions_popup = popup
+
+    def _maybe_close_actions_menu(self):
+        popup = self._actions_popup
+        if popup is None or not popup.winfo_exists():
+            return
+        try:
+            focused = popup.focus_get()
+        except KeyError:
+            focused = None
+        if focused is None or not self._is_or_within(focused, popup):
+            self._close_actions_menu()
+
+    @staticmethod
+    def _is_or_within(widget, ancestor):
+        """True if *widget* is *ancestor* or one of its descendants."""
+        w = widget
+        while w is not None:
+            if w == ancestor:
+                return True
+            w = getattr(w, "master", None)
+        return False
+
+    def _close_actions_menu(self):
+        popup, self._actions_popup = self._actions_popup, None
+        if popup is not None:
+            try:
+                popup.destroy()
+            except tk.TclError:
+                pass
+
     # --------------------------------------------------------- FDM flow
     def _start_fdm(self, action):
         host = self.fdm_ip_e.get().strip()
@@ -1085,12 +1544,71 @@ class FtdTab(ttk.Frame):
                     "Device IP and password are required.", "warning")
             return
         fw = self.fw_e.get().strip()
-        if action == "upgrade" and not fw:
-            _dialog("Missing Firmware",
-                    "Pick a firmware image first.", "warning")
-            return
+        if action == "upgrade":
+            if not fw:
+                _dialog("Missing Firmware",
+                        "Pick a firmware image first.", "warning")
+                return
+            if not os.path.isfile(fw):
+                _dialog("Firmware Not Found",
+                        f"File not found:\n{fw}", "warning")
+                return
         user = self.fdm_user_e.get().strip() or "admin"
         self._begin(self._run_fdm, (action, host, user, pw, fw))
+
+    def _start_actions(self):
+        host = self.fdm_ip_e.get().strip()
+        pw   = self.fdm_pw_e.get()
+        if not host or not pw:
+            _dialog("Missing Fields",
+                    "Device IP and password are required.", "warning")
+            return
+        steps = [name for name, var in (
+            ("eula",   self.act_eula_var),
+            ("eval",   self.act_eval_var),
+            ("deploy", self.act_deploy_var),
+        ) if var.get()]
+        if not steps:
+            _dialog("No Actions Selected",
+                    "Check at least one action in the Actions menu "
+                    "first.", "warning")
+            return
+        user = self.fdm_user_e.get().strip() or "admin"
+        self._begin(self._run_fdm_actions, (host, user, pw, steps))
+
+    def _run_fdm_actions(self, host, user, pw, steps):
+        client = FdmClient(host, username=user, password=pw,
+                           log=lambda msg: self._log(msg, final=True))
+        stop = lambda: self._stop_flag  # noqa: E731
+        try:
+            self._set_status(f"Connecting to https://{host} ...")
+            client.login(wait=600.0, stop=stop)
+            self._set_state("running")
+            if "eula" in steps:
+                self._set_status("Accepting EULA / initial provisioning...")
+                client.accept_eula()
+            if "eval" in steps:
+                self._set_status("Starting 90-day evaluation...")
+                client.start_evaluation()
+            if "deploy" in steps:
+                self._set_status("Deploying...")
+                client.deploy(progress=lambda s:
+                              self._set_status(f"Deploying... ({s})"),
+                              stop=stop)
+            self._log("\n--- FDM actions finished ---\n")
+            self._set_status("Actions complete")
+            self._notify_complete("Actions")
+        except FdmStopped:
+            self._log("\n--- FDM actions stopped by user ---\n")
+            self._set_status("Stopped")
+        except FdmError as exc:
+            self._log(f"\nFDM ERROR: {exc}\n")
+            self._set_status("FDM error - see transcript")
+        except Exception as exc:
+            self._log(f"\nERROR: {exc}\n")
+            self._set_status("Error - see transcript")
+        finally:
+            self._finish()
 
     def _run_fdm(self, action, host, user, pw, fw):
         # FDM log lines are whole messages generated by our own client
@@ -1108,19 +1626,7 @@ class FtdTab(ttk.Frame):
             # here rather than making the user time the click.
             client.login(wait=600.0, stop=stop)
             self._set_state("running")
-            if action == "eula":
-                self._set_status("Accepting EULA / initial provisioning...")
-                client.accept_eula()
-                self._set_status("Starting 90-day evaluation...")
-                client.start_evaluation()
-                self._set_status("EULA + evaluation done")
-            elif action == "deploy":
-                self._set_status("Deploying...")
-                client.deploy(progress=lambda s:
-                              self._set_status(f"Deploying... ({s})"),
-                              stop=stop)
-                self._set_status("Deploy complete")
-            elif action == "webcert":
+            if action == "webcert":
                 self._set_status("Creating & assigning web certificate...")
                 client.replace_web_cert()
                 self._set_status("Deploying...")
@@ -1130,6 +1636,22 @@ class FtdTab(ttk.Frame):
                 self._set_status("Web certificate replaced - re-run "
                                  "the upgrade")
             elif action == "upgrade":
+                self._set_status("Checking management web server "
+                                 "certificate...")
+                expired = client.web_cert_is_expired()
+                if expired:
+                    self._log("\n--- Upgrade aborted: management web "
+                              "server certificate has expired ---\n")
+                    self._set_status("Certificate expired - see "
+                                     "transcript")
+                    try:
+                        self.dlg.after(0, self._prompt_expired_webcert_fix)
+                    except Exception:
+                        pass
+                    return
+                if expired is None:
+                    self._log("(could not verify certificate expiration "
+                              "- proceeding)\n")
                 self._set_status("Uploading firmware...")
                 last_mb = [-1]
 
@@ -1140,6 +1662,11 @@ class FtdTab(ttk.Frame):
                         self._set_status(
                             f"Uploading firmware... "
                             f"{mb}/{total // (1024 * 1024)} MB")
+                    try:
+                        self.dlg.after(0, self._set_progress_determinate,
+                                       sent, total)
+                    except Exception:
+                        pass
 
                 client.upload_upgrade(fw, progress=upload_progress,
                                       stop=stop)
@@ -1149,6 +1676,242 @@ class FtdTab(ttk.Frame):
             self._log(f"\n--- FDM {action} finished ---\n")
         except FdmStopped:
             self._log(f"\n--- FDM {action} stopped by user ---\n")
+            self._set_status("Stopped")
+        except FdmError as exc:
+            self._log(f"\nFDM ERROR: {exc}\n")
+            self._set_status("FDM error - see transcript")
+        except Exception as exc:
+            self._log(f"\nERROR: {exc}\n")
+            self._set_status("Error - see transcript")
+        finally:
+            self._finish()
+
+    def _prompt_expired_webcert_fix(self):
+        """Offer the same two Fix Web Cert options, right after an
+        Upload Firmware & Upgrade attempt aborted because the
+        management web server certificate has already expired."""
+        if self._closing:
+            return
+        dlg = tk.Toplevel(self.dlg)
+        dlg.title("Certificate Expired")
+        dlg.configure(bg=C["bg"])
+        dlg.resizable(False, False)
+        _apply_icon(dlg)
+        dlg.grab_set()
+        tk.Frame(dlg, bg=C["red"], height=3).pack(fill="x")
+        inner = ttk.Frame(dlg, padding=(22, 14, 22, 18))
+        inner.pack()
+        ttk.Label(inner, text="Management Web Server Certificate has "
+                             "expired. Firmware updates will fail.",
+                  wraplength=340, justify="left").pack(
+            anchor="w", pady=(0, 14))
+
+        def _local():
+            dlg.destroy()
+            self._start_fdm("webcert")
+
+        def _third_party():
+            dlg.destroy()
+            self._open_third_party_cert_dialog()
+
+        bf = ttk.Frame(inner)
+        bf.pack(anchor="e")
+        ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(bf, text="Add Third-Party Cert...",
+                   command=_third_party).pack(side="left", padx=(0, 6))
+        ttk.Button(bf, text="Create Local Cert", command=_local).pack(
+            side="left")
+
+        dlg.update_idletasks()
+        try:
+            root = dlg.nametowidget(".")
+            rx = root.winfo_x() + (root.winfo_width()
+                                   - dlg.winfo_width()) // 2
+            ry = root.winfo_y() + (root.winfo_height()
+                                   - dlg.winfo_height()) // 2
+            dlg.geometry(f"+{max(0, rx)}+{max(0, ry)}")
+        except Exception:
+            pass
+
+    # ------------------------------------------- third-party web cert
+    def _open_third_party_cert_dialog(self):
+        if self._busy:
+            _dialog("Busy", "Another operation is still running.",
+                    "warning")
+            return
+        dlg = tk.Toplevel(self.dlg)
+        dlg.title("Add Third-Party Certificate")
+        dlg.configure(bg=C["bg"])
+        dlg.resizable(False, False)
+        _apply_icon(dlg)
+        dlg.grab_set()
+        tk.Frame(dlg, bg=C["accent"], height=3).pack(fill="x")
+        inner = ttk.Frame(dlg, padding=(22, 14, 22, 18))
+        inner.pack()
+        ttk.Label(inner, text="Add Third-Party Certificate",
+                  style="Sec.TLabel").pack(anchor="w")
+        ttk.Label(inner,
+                  text="Upload a CA-issued certificate and its private "
+                       "key and assign it as the FDM management web "
+                       "server certificate. Uses the Device IP / "
+                       "Username / Password above.",
+                  style="Hint.TLabel", wraplength=420,
+                  justify="left").pack(anchor="w", pady=(4, 10))
+
+        form = ttk.Frame(inner)
+        form.pack(fill="x")
+        form.columnconfigure(1, weight=1)
+
+        ttk.Label(form, text="Certificate Name", width=20,
+                  anchor="w").grid(row=0, column=0, sticky="w",
+                                   padx=4, pady=3)
+        name_e = ttk.Entry(form, width=32)
+        name_e.insert(0, "NetForge-3rdParty-Cert")
+        name_e.grid(row=0, column=1, columnspan=2, sticky="ew",
+                    padx=4, pady=3)
+        _attach_context_menu(name_e)
+
+        PEM_TYPES = [("Certificate / key files",
+                     "*.pem *.crt *.cer *.key *.txt"),
+                    ("All files", "*.*")]
+
+        def _browse_row(row, label, filetypes, hint=""):
+            ttk.Label(form, text=label, width=20, anchor="w").grid(
+                row=row, column=0, sticky="w", padx=4, pady=3)
+            entry = ttk.Entry(form, width=30)
+            entry.grid(row=row, column=1, sticky="ew", padx=4, pady=3)
+            _attach_context_menu(entry)
+
+            def _browse():
+                path = filedialog.askopenfilename(
+                    parent=dlg, title=f"Select {label}",
+                    filetypes=filetypes)
+                if path:
+                    entry.delete(0, "end")
+                    entry.insert(0, path)
+
+            ttk.Button(form, text="Browse...", command=_browse).grid(
+                row=row, column=2, padx=4, pady=3, sticky="w")
+            if hint:
+                ttk.Label(form, text=hint, style="Hint.TLabel").grid(
+                    row=row + 1, column=1, columnspan=2, sticky="w",
+                    padx=4)
+            return entry
+
+        cert_e = _browse_row(
+            1, "Certificate File", PEM_TYPES,
+            hint="(the server/leaf certificate, PEM format)")
+        chain_e = _browse_row(
+            3, "Chain File", PEM_TYPES,
+            hint="(optional - intermediate/root CA chain)")
+        key_e = _browse_row(
+            5, "Private Key File", PEM_TYPES,
+            hint="(PEM format, matching the certificate)")
+
+        ttk.Label(form, text="Private Key Passphrase", width=20,
+                  anchor="w").grid(row=7, column=0, sticky="w",
+                                   padx=4, pady=3)
+        pass_e = ttk.Entry(form, width=32, show="*")
+        pass_e.grid(row=7, column=1, columnspan=2, sticky="ew",
+                    padx=4, pady=3)
+        _attach_context_menu(pass_e)
+        ttk.Label(form, text="(leave blank if the key isn't encrypted)",
+                  style="Hint.TLabel").grid(row=8, column=1,
+                                            columnspan=2, sticky="w",
+                                            padx=4)
+
+        bf = ttk.Frame(inner)
+        bf.pack(anchor="e", pady=(14, 0))
+
+        def _submit():
+            name       = name_e.get().strip()
+            cert_path  = cert_e.get().strip()
+            chain_path = chain_e.get().strip()
+            key_path   = key_e.get().strip()
+            passphrase = pass_e.get()
+            missing = []
+            if not name:
+                missing.append("certificate name")
+            if not cert_path:
+                missing.append("certificate file")
+            if not key_path:
+                missing.append("private key file")
+            if missing:
+                _dialog("Missing Fields",
+                        "Fill in: " + ", ".join(missing), "warning")
+                return
+            try:
+                with open(cert_path, "r", encoding="utf-8",
+                         errors="replace") as f:
+                    cert_pem = f.read()
+                if chain_path:
+                    with open(chain_path, "r", encoding="utf-8",
+                             errors="replace") as f:
+                        cert_pem = cert_pem.rstrip("\n") + "\n" + f.read()
+                with open(key_path, "r", encoding="utf-8",
+                         errors="replace") as f:
+                    key_pem_raw = f.read()
+            except OSError as exc:
+                _dialog("File Error", f"Could not read a file: {exc}",
+                        "error")
+                return
+            try:
+                key_pem = decrypt_private_key_pem(key_pem_raw, passphrase)
+            except FdmError as exc:
+                _dialog("Private Key Error", str(exc), "error")
+                return
+            dlg.destroy()
+            self._start_third_party_cert(name, cert_pem, key_pem)
+
+        ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(bf, text="Upload & Deploy", command=_submit).pack(
+            side="left")
+
+        dlg.update_idletasks()
+        try:
+            root = dlg.nametowidget(".")
+            rx = root.winfo_x() + (root.winfo_width()
+                                   - dlg.winfo_width()) // 2
+            ry = root.winfo_y() + (root.winfo_height()
+                                   - dlg.winfo_height()) // 2
+            dlg.geometry(f"+{max(0, rx)}+{max(0, ry)}")
+        except Exception:
+            pass
+
+    def _start_third_party_cert(self, name, cert_pem, key_pem):
+        host = self.fdm_ip_e.get().strip()
+        pw   = self.fdm_pw_e.get()
+        if not host or not pw:
+            _dialog("Missing Fields",
+                    "Device IP and password are required.", "warning")
+            return
+        user = self.fdm_user_e.get().strip() or "admin"
+        self._begin(self._run_third_party_cert,
+                    (host, user, pw, name, cert_pem, key_pem))
+
+    def _run_third_party_cert(self, host, user, pw, name, cert_pem,
+                              key_pem):
+        client = FdmClient(host, username=user, password=pw,
+                           log=lambda msg: self._log(msg, final=True))
+        stop = lambda: self._stop_flag  # noqa: E731
+        try:
+            self._set_status(f"Connecting to https://{host} ...")
+            client.login(wait=600.0, stop=stop)
+            self._set_state("running")
+            self._set_status("Uploading third-party certificate...")
+            client.upload_web_cert(name, cert_pem, key_pem)
+            self._set_status("Deploying...")
+            client.deploy(progress=lambda s:
+                          self._set_status(f"Deploying... ({s})"),
+                          stop=stop)
+            self._set_status("Third-party certificate deployed")
+            self._log("\n--- FDM add third-party cert finished ---\n")
+            self._notify_complete("Third-party certificate")
+        except FdmStopped:
+            self._log("\n--- FDM add third-party cert stopped by "
+                      "user ---\n")
             self._set_status("Stopped")
         except FdmError as exc:
             self._log(f"\nFDM ERROR: {exc}\n")

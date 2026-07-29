@@ -45,11 +45,17 @@ class _SerialPushDialog:
                      "show interfaces status",
                      "show running-config")
 
-    def __init__(self, parent, config_text, hostname="", save_path=None):
+    def __init__(self, parent, config_text, hostname="", save_path=None,
+                on_progress=None):
         self.parent      = parent
         self.config_text = config_text
         self.hostname    = hostname
         self.save_path   = save_path
+        # Optional callback(current_line, total_lines) - lets an embedding
+        # tab (Switch Config Step 3) mirror push progress on its own
+        # progress bar. Called from the worker thread; the callback is
+        # responsible for marshalling onto the UI thread itself.
+        self._on_progress = on_progress
         self._ser        = None
         self._worker     = None
         self._stop_flag  = False
@@ -321,6 +327,11 @@ class _SerialPushDialog:
                 # them to this exact line for the end-of-push summary.
                 errors.add_ios(i, line,
                                resp.decode("utf-8", errors="replace"))
+                if self._on_progress:
+                    try:
+                        self.dlg.after(0, self._on_progress, i, total)
+                    except Exception:
+                        pass
                 if i % 25 == 0 or i == total:
                     self._set_status(f"Pushing config... ({i}/{total})")
 

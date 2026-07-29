@@ -48,12 +48,55 @@ def _csv_ips_ok(value):
     return all(is_ipv4(p) for p in parts)
 
 
+def is_alnum(value):
+    """True if *value* is letters/digits only (no spaces or punctuation).
+
+    The registration key is substituted unquoted into the FMC console's
+    `configure manager add <ip> <key>` command, so a space or shell/CLI
+    metacharacter would silently split into extra arguments.
+    """
+    v = (value or "").strip()
+    return v.isalnum()
+
+
 _CHECKS = {
     "ip":     (is_ipv4,      "IPv4 address"),
     "mask":   (is_ipv4_mask, "subnet mask"),
     "vlan":   (is_vlan_id,   "VLAN ID (1-4094)"),
     "ip_csv": (_csv_ips_ok,  "comma-separated IPv4 list"),
+    "alnum":  (is_alnum,     "alphanumeric value (no special characters)"),
 }
+
+
+def gateway_in_subnet(ip, mask, gateway):
+    """True unless *ip*/*mask*/*gateway* are all well-formed AND the
+    gateway falls outside the ip/mask subnet.
+
+    Blank or malformed values pass (format is field_errors' job; this
+    only adds the membership check once the individual values are
+    already valid IPv4/mask/IPv4).
+    """
+    ip, mask, gateway = (v.strip() if isinstance(v, str) else v
+                         for v in (ip, mask, gateway))
+    if not ip or not mask or not gateway:
+        return True
+    if not (is_ipv4(ip) and is_ipv4_mask(mask) and is_ipv4(gateway)):
+        return True
+    network = ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
+    return ipaddress.IPv4Address(gateway) in network
+
+
+def subnet_error(label, ip, mask, gateway):
+    """Error string if *gateway* isn't in the *ip*/*mask* subnet, else None.
+
+    Mirrors the message the FTD day-0 wizard itself gives ("The
+    management IP must be within the same subnet as the gateway IP"),
+    surfaced up front instead of after minutes of a console retry loop.
+    """
+    if gateway_in_subnet(ip, mask, gateway):
+        return None
+    return (f"{label}: gateway '{gateway}' is not in the same subnet as "
+            f"'{ip}/{mask}'")
 
 
 def field_errors(specs):

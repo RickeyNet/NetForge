@@ -4,7 +4,13 @@ import tkinter as tk
 from tkinter import colorchooser, ttk
 
 from netforge.data.storage import load_json, save_json
-from netforge.ui.theme import C, THEMES, THEME_KEYS, apply_theme
+from netforge.ui.theme import (
+    C,
+    THEMES,
+    THEME_KEYS,
+    _DEFAULT_THEME_ID,
+    apply_theme,
+)
 from netforge.ui.win_theme import _apply_icon
 from netforge.ui.helpers import _ask, _copy_name, _dialog
 
@@ -97,7 +103,8 @@ class _ThemeEditorDialog:
 
         self._refresh_list()
         # pre-select the active custom theme if there is one, else blank slate
-        active_tid = load_json("theme.json", {}).get("theme", "default")
+        active_tid = load_json("theme.json", {}).get(
+            "theme", _DEFAULT_THEME_ID)
         if active_tid in self._custom:
             self._on_select_by_tid(active_tid)
         elif self._custom:

@@ -12,77 +12,71 @@ class GuideTab(ttk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent)
         self.app = app
-        self._guide_sections = []
         self._build()
 
-    def _clear_guide_search(self):
-        self._guide_search.delete(0, "end")
-        self._apply_guide_search()
-
-    def _on_guide_search(self, _event=None):
-        self._apply_guide_search()
-
-    def _apply_guide_search(self):
-        q = self._guide_search.get().strip().lower()
-        terms = [t for t in q.split() if t]
-        visible = 0
-        first_visible = None
-        # Unpack everything and re-pack the matches in definition order.
-        # Re-packing only the previously hidden frames would append them
-        # to the END of the packing order, scrambling the guide's section
-        # order every time a search is cleared or broadened.
-        for sec in self._guide_sections:
-            sec["frame"].pack_forget()
-        for sec in self._guide_sections:
-            haystacks = [t.lower() for _, t in sec["texts"]]
-            match = not terms or all(
-                any(term in text for text in haystacks)
-                for term in terms
-            )
-            if match:
-                sec["frame"].pack(fill="x")
-                visible += 1
-                if first_visible is None:
-                    first_visible = sec["frame"]
-        if terms:
-            word = "section" if visible == 1 else "sections"
-            self._guide_match_lbl.configure(text=f"{visible} {word}")
-        else:
-            self._guide_match_lbl.configure(text="")
-        self._guide_scroll.sync_scrollregion()
-        if first_visible and terms:
-            self.after_idle(lambda w=first_visible: self._scroll_guide_to(w))
-
-    def _scroll_guide_to(self, widget):
-        canvas = self._guide_scroll.canvas
-        try:
-            canvas.update_idletasks()
-            y = widget.winfo_y()
-            total = max(1, self._guide_scroll.inner.winfo_reqheight())
-            canvas.yview_moveto(max(0.0, min(1.0, (y - 12) / total)))
-        except tk.TclError:
-            pass
-
     def _build(self):
-        toolbar = ttk.Frame(self)
+        # A custom tab bar rather than ttk.Notebook: Notebook always
+        # left-aligns its tab strip (no built-in centering), and its
+        # content pane is locked to the notebook's own width, so a
+        # narrower centered notebook would also squeeze the content.
+        # This keeps full-width content with a centered, tab-styled
+        # button row driving it instead.
+        tab_bar = ttk.Frame(self)
+        tab_bar.pack(fill="x", pady=(10, 0))
+        inner_bar = ttk.Frame(tab_bar)
+        inner_bar.pack(anchor="center")
+
+        container = ttk.Frame(self)
+        container.pack(fill="both", expand=True, pady=(6, 0))
+
+        switch_tab = ttk.Frame(container)
+        fw_tab = ttk.Frame(container)
+        self._build_guide_pane(switch_tab, self._populate_switch_config)
+        self._build_guide_pane(fw_tab, self._populate_firewall_config)
+
+        frames = {"Switch Config": switch_tab, "Firewall Config": fw_tab}
+        buttons = {}
+
+        def _select(name):
+            for pane_name, frame in frames.items():
+                frame.pack_forget()
+                buttons[pane_name].configure(
+                    style="GuideTabActive.TButton" if pane_name == name
+                    else "GuideTab.TButton")
+            frames[name].pack(fill="both", expand=True)
+
+        for i, name in enumerate(frames):
+            b = ttk.Button(inner_bar, text=name,
+                           command=lambda n=name: _select(n))
+            b.pack(side="left", padx=(0 if i == 0 else 4, 0))
+            buttons[name] = b
+
+        _select("Switch Config")
+
+    # ------------------------------------------------------------ pane
+    def _build_guide_pane(self, parent, populate):
+        """Build one self-contained searchable guide pane (its own
+        search box, scroll area, and section list) into *parent*,
+        filled by calling ``populate(heading, subheading, body, code)``.
+
+        Each pane keeps its own search/section state via closures
+        rather than instance attributes, so the two sub-tabs' search
+        boxes never interfere with each other.
+        """
+        toolbar = ttk.Frame(parent)
         toolbar.pack(fill="x", padx=8, pady=(8, 4))
         ttk.Label(toolbar, text="Search:").pack(side="left")
-        self._guide_search = ttk.Entry(toolbar)
-        self._guide_search.pack(side="left", fill="x", expand=True, padx=(6, 4))
-        _attach_context_menu(self._guide_search)
-        self._guide_search.bind("<KeyRelease>", self._on_guide_search)
-        self._guide_search.bind("<Return>", self._on_guide_search)
-        self._guide_search.bind("<Escape>", lambda _e: self._clear_guide_search())
-        self._guide_match_lbl = ttk.Label(toolbar, text="", style="Hint.TLabel")
-        self._guide_match_lbl.pack(side="left", padx=(0, 4))
-        ttk.Button(toolbar, text="Clear",
-                   command=self._clear_guide_search).pack(side="left")
+        search = ttk.Entry(toolbar)
+        search.pack(side="left", fill="x", expand=True, padx=(6, 4))
+        _attach_context_menu(search)
+        match_lbl = ttk.Label(toolbar, text="", style="Hint.TLabel")
+        match_lbl.pack(side="left", padx=(0, 4))
 
-        self._guide_scroll = ScrollFrame(self)
-        self._guide_scroll.pack(fill="both", expand=True)
-        f = self._guide_scroll.inner
+        scroll = ScrollFrame(parent)
+        scroll.pack(fill="both", expand=True)
+        f = scroll.inner
 
-        self._guide_sections = []
+        sections = []
         current_section: list[Optional[dict[str, Any]]] = [None]
 
         def _register(widget, text):
@@ -92,13 +86,14 @@ class GuideTab(ttk.Frame):
         def _start_section():
             sec = {"frame": ttk.Frame(f), "texts": []}
             sec["frame"].pack(fill="x")
-            self._guide_sections.append(sec)
+            sections.append(sec)
             current_section[0] = sec
             return sec
 
         def heading(text):
             sec = _start_section()
-            lbl = ttk.Label(sec["frame"], text=text, font=("Segoe UI", 13, "bold"),
+            lbl = ttk.Label(sec["frame"], text=text,
+                            font=("Segoe UI", 13, "bold"),
                             foreground=C["accent"], background=C["bg"])
             lbl.pack(anchor="w", padx=12, pady=(18, 2))
             _register(lbl, text)
@@ -115,8 +110,8 @@ class GuideTab(ttk.Frame):
         def body(text):
             sec = current_section[0] or _start_section()
             lbl = ttk.Label(sec["frame"], text=text, wraplength=750,
-                            justify="left", foreground=C["fg"], background=C["bg"],
-                            font=("Segoe UI", 9))
+                            justify="left", foreground=C["fg"],
+                            background=C["bg"], font=("Segoe UI", 9))
             lbl.pack(anchor="w", padx=20, pady=(2, 2))
             _register(lbl, text)
 
@@ -132,51 +127,110 @@ class GuideTab(ttk.Frame):
             _attach_context_menu(box)
             _register(box, text)
 
+        populate(heading, subheading, body, code)
+
+        def _scroll_to(widget):
+            canvas = scroll.canvas
+            try:
+                canvas.update_idletasks()
+                y = widget.winfo_y()
+                total = max(1, scroll.inner.winfo_reqheight())
+                canvas.yview_moveto(max(0.0, min(1.0, (y - 12) / total)))
+            except tk.TclError:
+                pass
+
+        def _apply_search():
+            q = search.get().strip().lower()
+            terms = [t for t in q.split() if t]
+            visible = 0
+            first_visible = None
+            # Unpack everything and re-pack the matches in definition
+            # order. Re-packing only the previously hidden frames would
+            # append them to the END of the packing order, scrambling
+            # section order every time a search is cleared/broadened.
+            for sec in sections:
+                sec["frame"].pack_forget()
+            for sec in sections:
+                haystacks = [t.lower() for _, t in sec["texts"]]
+                match = not terms or all(
+                    any(term in text for text in haystacks)
+                    for term in terms
+                )
+                if match:
+                    sec["frame"].pack(fill="x")
+                    visible += 1
+                    if first_visible is None:
+                        first_visible = sec["frame"]
+            if terms:
+                word = "section" if visible == 1 else "sections"
+                match_lbl.configure(text=f"{visible} {word}")
+            else:
+                match_lbl.configure(text="")
+            scroll.sync_scrollregion()
+            if first_visible and terms:
+                parent.after_idle(lambda w=first_visible: _scroll_to(w))
+
+        def _on_search(_e=None):
+            _apply_search()
+
+        def _clear_search():
+            search.delete(0, "end")
+            _apply_search()
+
+        search.bind("<KeyRelease>", _on_search)
+        search.bind("<Return>", _on_search)
+        search.bind("<Escape>", lambda _e: _clear_search())
+        ttk.Button(toolbar, text="Clear", command=_clear_search).pack(
+            side="left")
+
+    # ------------------------------------------------- Switch Config
+    def _populate_switch_config(self, heading, subheading, body, code):
         # ---- Overview ----
         heading("How To Use This App")
         body(
             "This app generates ready-to-paste initial configurations for "
             "Cisco switches and routers (Layer 2 access, Layer 3 distribution, "
-            "and L3 edge/BGP), and provisions Cisco FTD firewalls. The "
-            "switch/router workflow has two phases:\n\n"
-            "ONE-TIME SETUP  (tabs 3-6)\n"
+            "and L3 edge/BGP). The workflow has two phases:\n\n"
+            "ONE-TIME SETUP  (Settings button on the Switch Config tab)\n"
             "Define your switch models, interface roles, site profiles, and "
-            "base settings. This only needs to be done once - after that the "
-            "definitions are saved and reused.\n\n"
-            "DAILY USE  (tab 1 - Generator)\n"
+            "base settings. Click 'Settings' (next to the wizard's Next "
+            "button on Step 1) to open the editors in a popup window. This "
+            "only needs to be done once - after that the definitions are "
+            "saved and reused.\n\n"
+            "DAILY USE  (this tab)\n"
             "Pick a model, pick a profile, review port assignments, enter "
             "the per-switch details (hostname, local users, IPs, SVI IPs, "
             "routed-interface IPs, BGP values, etc.), click Generate, then "
             "copy or save the config.\n\n"
-            "FIREWALL PROVISIONING  (tab 2 - Provisioner)\n"
-            "A separate tool that stages Cisco FTD firewalls over the "
-            "console cable and the FDM/FMC REST APIs - day-0 setup, "
-            "licensing, firmware upgrade, and FMC registration. It is "
-            "independent of the switch/router tabs; see the Provisioner "
-            "section below.")
+            "The app also provisions Cisco FTD firewalls, independently of "
+            "this switch/router workflow - see the Firewall Config sub-tab.")
 
         # ---- Recommended order ----
         heading("Recommended Setup Order")
         body(
-            "Complete the setup tabs in this order. Each step builds on "
-            "the previous one:\n\n"
+            "Complete these in order. Each step builds on the previous "
+            "one; the first four are opened via the 'Settings' button on "
+            "the Switch Config tab:\n\n"
             "1.  Base Settings   - Global IOS commands shared by all switches\n"
             "2.  Switch Models   - Hardware definitions (port groups)\n"
             "3.  Interface Roles - Reusable per-port command templates\n"
             "4.  Site Profiles   - VLANs, services, L3, and port assignments\n"
-            "5.  Generator       - Use the wizard to build a config")
+            "5.  Switch Config   - Use the wizard to build a config")
 
         # ---- Menu Bar ----
         heading("Menu Bar")
         body(
-            "The application has a small menu bar across the top with two "
-            "menus:\n\n"
+            "The application has a small menu bar across the top with "
+            "three menus:\n\n"
             "File\n"
-            "  Export Settings...    Save all your models, roles, profiles, "
-            "base settings, and theme as a single ZIP. Use this to back up or "
-            "share your setup with teammates.\n"
-            "  Import Settings...    Load a previously exported ZIP. "
+            "  Export ALL Settings...    Save all your models, roles, "
+            "profiles, base settings, and theme as a single ZIP. Use this "
+            "to back up or share your whole setup with teammates.\n"
+            "  Import ALL Settings...    Load a previously exported ZIP. "
             "Overwrites the current data.\n"
+            "  (For just one model / role / profile / base set, use the "
+            "'Export...' / 'Import...' buttons on that tab in Settings "
+            "instead - see 'Recommended Setup Order' above.)\n"
             "  Recent Profiles       Jump straight to a recently used site "
             "profile in the wizard.\n"
             "  Recent Settings ZIPs  Re-import a recent settings backup.\n"
@@ -186,20 +240,81 @@ class GuideTab(ttk.Frame):
             "  Pick a built-in theme (Default, Coral, Sandstone, Chris, "
             "Voyager, Light) or one of your custom themes. Choose "
             "'Edit Custom Themes...' to create, edit, duplicate, or delete "
-            "your own colour palettes.")
+            "your own colour palettes.\n\n"
+            "Help\n"
+            "  Keyboard Shortcuts    Opens the shortcut list below. Same "
+            "as pressing F1 anywhere in the app.")
+
+        subheading("Keyboard Shortcuts")
+        body(
+            "  Ctrl+1        Jump to the Switch Config tab\n"
+            "  Ctrl+2        Jump to the Firewall Config tab\n"
+            "  Ctrl+3        Jump to the How-To Guide tab\n"
+            "  Ctrl+S        Save the active editor (Model / Role / "
+            "Profile / Base / Config)\n"
+            "  Ctrl+G        Generate config (switches to Switch Config "
+            "tab first)\n"
+            "  Ctrl+Shift+C  Copy the generated config to the clipboard\n"
+            "  Ctrl+Right    Wizard: advance to the next step (Switch "
+            "Config tab)\n"
+            "  Ctrl+Left     Wizard: go back one step (Switch Config tab)\n"
+            "  F1            Show this shortcut list")
 
         # ---- Step 1: Base Settings ----
         heading("Step 1 - Base Settings Tab")
         body(
-            "The Base Settings tab contains IOS commands that are the same "
-            "across every switch you configure. Each section is a text area "
-            "where you paste raw IOS commands. Leave a section blank to skip "
-            "it.\n\n"
-            "Sections include: Global Services, Management VRF, Logging, "
-            "AAA, Security, SSH/Crypto, Switching Features, Management Port, "
-            "Line Configuration, Banner, Disabled Port Template, and "
-            "Custom Config Sections for production extras like SNMP, "
-            "QoS, DHCP Snooping, ACLs, etc.")
+            "The Base Settings tab contains the IOS commands that are the "
+            "same across every switch you configure, organized to mirror "
+            "the categories in a typical switch-baseline spreadsheet so "
+            "you can paste each block straight from the workbook. Each "
+            "section is a text area where you paste raw IOS commands - "
+            "leave a section blank to skip it.\n\n"
+            "Set Details / Credentials / Output Settings\n"
+            "  Name               This base set's name (see 'Multiple "
+            "Base Sets' below).\n"
+            "  Local Username     Fallback local admin username, used "
+            "when a switch has no per-switch users defined.\n"
+            "  Filename Template  Filename used when saving a generated "
+            "config. Supports {{ hostname }}, {{ model }}, {{ profile }}, "
+            "{{ work_order }}, {{ date }} placeholders.\n\n"
+            "Config sections, in the order they render into the config "
+            "(see 'Generated Config Order' below):\n\n"
+            "  Basic Configuration            hostname, domain, login "
+            "block, spanning-tree mode, errdisable, udld, file "
+            "privilege, etc.\n"
+            "  Services and Functions Config  no service config / "
+            "finger / pad / call-home, service password-encryption, "
+            "service timestamps, no cdp run\n"
+            "  IP Services                    ip routing, no ip "
+            "boot/bootp/dns/finger/rcmd, no ip gratuitous-arps, ip icmp "
+            "rate-limit, ip options block\n"
+            "  Snooping                       ip igmp snooping, ip dhcp "
+            "snooping, ip dhcp snooping vlan <ids>\n"
+            "  HTTP Server                    no ip http server / "
+            "secure-server, ip http timeout-policy\n"
+            "  Management VRF                 vrf definition Mgmt-vrf "
+            "block (if needed)\n"
+            "  AAA Password Policy / RADIUS / Local Account\n"
+            "                                 aaa new-model, password "
+            "policy, radius servers, aaa authentication / authorization, "
+            "local admin user\n"
+            "  SSH Config                     crypto key generate, ip "
+            "ssh version/time-out, ssh server algorithm encryption / mac\n"
+            "  Logging                        no logging console, "
+            "logging host, logging buffered, logging trap\n"
+            "  Archive Config                 archive / log config / "
+            "logging enable / notify syslog contenttype / hidekeys\n"
+            "  VTY Config                     line con 0, line vty 0 4 / "
+            "5 15, exec-timeout, transport input ssh\n"
+            "  Miscellaneous Configs          no ip source-route, "
+            "switching features (VTP, redundancy, transceiver "
+            "monitoring), any remaining one-off commands\n\n"
+            "'no logging console' is always emitted automatically, right "
+            "after 'configure terminal' and before any of the sections "
+            "above - so a serial console push isn't flooded by the "
+            "device's own log messages while the rest of the config "
+            "runs. Leave it out of the Logging section, or it will be "
+            "silently stripped from there to avoid a duplicate.")
 
         subheading("Multiple Base Sets")
         body(
@@ -211,36 +326,38 @@ class GuideTab(ttk.Frame):
             "  Set Default  Mark the selected set as the fallback used when "
             "a Site Profile does not name a base set, or when the named one "
             "is missing.\n"
-            "  Delete       Remove the selected set.\n\n"
+            "  Hide         Hide the selected set(s) from the list without "
+            "deleting them; tick 'Show hidden' to bring them back.\n"
+            "  Delete       Remove the selected set(s).\n\n"
             "Each Site Profile picks one base set in the 'Base Settings' "
             "dropdown on the Site Profiles tab. This lets you keep different "
             "AAA / SSH / banner blocks for, say, corporate vs. lab vs. "
             "DMZ sites and select the right one per profile.")
 
-        subheading("Global Services Example")
+        subheading("Services and Functions Config Example")
         code(
             "no service pad\n"
+            "no service call-home\n"
+            "service password-encryption\n"
             "service timestamps debug datetime msec localtime\n"
             "service timestamps log datetime msec localtime\n"
-            "service password-encryption\n"
-            "no service call-home\n"
-            "no platform punt-keepalive disable-kernel-core")
+            "no cdp run")
 
-        subheading("AAA Example")
+        subheading("AAA Password Policy / RADIUS / Local Account Example")
         code(
             "aaa new-model\n"
             "aaa authentication login default local\n"
             "aaa authentication enable default enable\n"
             "aaa authorization exec default local")
 
-        subheading("SSH / Crypto Example")
+        subheading("SSH Config Example")
         code(
             "crypto key generate rsa modulus 4096\n"
             "ip ssh version 2\n"
             "ip ssh time-out 60\n"
             "ip ssh authentication-retries 2")
 
-        subheading("Line Configuration Example")
+        subheading("VTY Config Example")
         code(
             "line con 0\n"
             "logging synchronous\n"
@@ -249,11 +366,17 @@ class GuideTab(ttk.Frame):
             "transport input ssh\n"
             "exec-timeout 15 0")
 
+        subheading("Banner LOGIN")
+        body(
+            "Enter the banner text only - the app adds the "
+            "'banner login ^' wrapper and closing '^' around it.")
+
         subheading("Disabled Port Template")
         body(
             "This template is applied to unassigned ports on the switch - "
             "ports that do not have a role assigned in Step 2 of the "
-            "Generator (or in the profile's port assignments). Assigned ports "
+            "Switch Config wizard (or in the profile's port assignments). "
+            "Assigned ports "
             "skip this template and are configured through their role "
             "instead. It is the security baseline - typically shuts down "
             "unused ports and puts them on a blackhole VLAN.\n\n"
@@ -345,7 +468,7 @@ class GuideTab(ttk.Frame):
             "standalone). Port groups are replicated per member - e.g. "
             "GigabitEthernet1/0/1-24 on a 4-member stack becomes "
             "GigabitEthernet1/0/1-24 through GigabitEthernet4/0/1-24 in "
-            "the Generator wizard.")
+            "the Switch Config wizard.")
 
         subheading("Example: C9200L-24T-4G-A")
         code(
@@ -384,7 +507,7 @@ class GuideTab(ttk.Frame):
             "section, so the same role template can be reused across sites "
             "with different VLAN numbers.\n\n"
             "{{ description }} is always available - it is set per port "
-            "assignment in the profile or in the Generator wizard.")
+            "assignment in the profile or in the Switch Config wizard.")
 
         subheading("Example: Access Port Role")
         code(
@@ -484,7 +607,7 @@ class GuideTab(ttk.Frame):
 
         subheading("Credential Defaults")
         body(
-            "Optional defaults that pre-fill Generator Step 3 when "
+            "Optional defaults that pre-fill Switch Config Step 3 when "
             "this profile is selected:\n\n"
             "  Local Users         One row per IOS local account. Each row "
             "renders as 'username <name> privilege <P> secret <password>'. "
@@ -568,7 +691,7 @@ class GuideTab(ttk.Frame):
             "When Layer 3 is on, enable each section you need with its "
             "checkbox. You can enable more than one. Each section supports "
             "multiple rows (+ Add ...) and carries site-wide IP/Mask defaults "
-            "that pre-fill Generator Step 3:\n\n"
+            "that pre-fill Switch Config Step 3:\n\n"
             "  Loopbacks           One or more loopback interfaces. Typical "
             "for router-ID and management reachability. Each row has an "
             "Interface Config box for the full Loopback stanza body; use "
@@ -595,14 +718,14 @@ class GuideTab(ttk.Frame):
             "  Helpers (CSV) Optional DHCP helper IPs, comma separated. "
             "Each becomes an 'ip helper-address ...' line.\n\n"
             "Per-switch IP/Mask (and optionally VLAN ID when per-switch "
-            "VLAN overrides are enabled) are entered in Generator "
+            "VLAN overrides are enabled) are entered in Switch Config "
             "Step 3 under SVI IPs.")
 
         subheading("OSPF")
         body(
             "Paste the site-wide OSPF IOS block for this profile. Lines "
             "emit verbatim in the Routing section. Router-ID can be "
-            "included in the paste or left to Generator Step 3, "
+            "included in the paste or left to Switch Config Step 3, "
             "which defaults to the first loopback IP.")
         code(
             "router ospf 1\n"
@@ -617,7 +740,7 @@ class GuideTab(ttk.Frame):
             "renders as its own 'router bgp <local_asn>' block. On the "
             "profile, define Peer Slots (remote ASN + description) for "
             "neighbours that exist on every switch. Per-switch values are "
-            "filled in Generator Step 3:\n\n"
+            "filled in Switch Config Step 3:\n\n"
             "  ISP Gateway         Next-hop toward the ISP (often matches "
             "Default Gateway).\n"
             "  User Network        Prefix advertised to BGP.\n"
@@ -627,7 +750,15 @@ class GuideTab(ttk.Frame):
             "and optional MD5 key.\n\n"
             "Default Gateway on Step 3 auto-fills blank ISP Gateway and "
             "Peer IP fields (one-way sync). Edit those BGP fields "
-            "independently afterward without changing Default Gateway.")
+            "independently afterward without changing Default Gateway.\n\n"
+            "Each instance also has an optional Advertising section, "
+            "site-wide (not per-switch):\n\n"
+            "  Networks       One 'network' line per row: NETWORK MASK "
+            "(e.g. 10.0.0.0 255.0.0.0).\n"
+            "  Redistribute   One redistribute source per line (e.g. "
+            "connected, static, ospf 1).\n"
+            "  Aggregate addresses  One per line: PREFIX MASK, optionally "
+            "followed by 'summary-only'.")
         code(
             "Local ASN: 65000\n"
             "Peer Slots:\n"
@@ -642,13 +773,14 @@ class GuideTab(ttk.Frame):
             "of:\n\n"
             "  remark                Free-form comment line.\n"
             "  permit / deny         A rule with protocol, source + wildcard, "
-            "destination + wildcard, and optional 'log'.\n\n"
+            "destination + wildcard, and optional 'log' and 'log-input' "
+            "flags.\n\n"
             "Used for typical edge ACLs like 'block bogons' or 'deny user "
             "subnets to mgmt'.")
         body("Click 'Save Profile' when done.")
 
         # ---- Daily Use ----
-        heading("Daily Use - Generator Tab")
+        heading("Daily Use - Switch Config Tab")
         body(
             "Once setup is complete, generating a config is a 3-step wizard:")
 
@@ -656,7 +788,10 @@ class GuideTab(ttk.Frame):
         body(
             "Choose the switch model (determines available interfaces) and "
             "the site profile (determines VLANs, roles, and defaults). "
-            "Click Next.")
+            "Click Next.\n\n"
+            "The 'Settings' button beside Next opens the Base Settings, "
+            "Switch Models, Interface Roles, and Site Profiles editors in "
+            "a popup window.")
 
         subheading("Wizard Step 2 - Port Assignments")
         body(
@@ -740,9 +875,13 @@ class GuideTab(ttk.Frame):
             "and optionally an enable password. The tool answers the day-0 "
             "setup dialog, enters enable mode, and sends the config line-by-"
             "line - waiting for the prompt between lines so a slow console "
-            "doesn't lose characters. Tick 'Run write memory when finished' "
-            "to save to startup-config at the end. Requires the 'pyserial' "
-            "Python package.")
+            "doesn't lose characters. 'Line Delay (ms)' adds an extra pause "
+            "per line if a particular switch needs more breathing room than "
+            "0 (as fast as the switch echoes). Tick 'Run 'write memory' "
+            "when finished' to save to startup-config at the end, and "
+            "'Capture show version / interfaces status / running-config' "
+            "(on by default) to save that output alongside the config file. "
+            "Requires the 'pyserial' Python package.")
 
         # ---- Config Order ----
         heading("Generated Config Order")
@@ -752,26 +891,29 @@ class GuideTab(ttk.Frame):
             "Global / Base\n"
             "   Header comment with hostname\n"
             "   configure terminal\n"
-            "   Global Services (Base)\n"
+            "   no logging console (always emitted here, first)\n"
+            "   Basic Configuration (Base)\n"
+            "   Services and Functions Config (Base)\n"
             "   hostname\n"
+            "   IP Services (Base)\n"
+            "   Snooping (Base)\n"
+            "   HTTP Server (Base)\n"
             "   Management VRF (Base)\n"
             "   Logging (Base)\n"
             "   Credentials (enable secret + local username/password)\n"
-            "   AAA (Base)\n"
-            "   Security (Base)\n"
+            "   AAA Password Policy / RADIUS / Local Account (Base)\n"
+            "   switch <n> provision <type> (Switch Model, if a Provision "
+            "Type is set)\n"
             "   ip domain name\n"
+            "   SSH Config (Base)\n"
+            "   Archive Config (Base)\n"
+            "   Miscellaneous Configs (Base)\n"
             "   ip name-server lines (Profile Services)\n"
             "   clock timezone / summer-time (Profile Services)\n"
-            "   NTP authentication + ntp server lines (Profile Services)\n"
-            "   SSH / Crypto (Base)\n"
-            "   Switching Features (Base)\n\n"
+            "   NTP authentication + ntp server lines (Profile Services)\n\n"
             "VLANs\n"
             "   VLAN Definitions (Profile, or per-switch override from Step 3)\n"
-            "   Custom Sections - Before Interfaces (Base)\n"
-            "   Disable unassigned ports (Model port groups + Disabled Port "
-            "Template; assigned ports skip this)\n"
-            "   VLAN 1 shutdown\n"
-            "   Management Port (Base)\n\n"
+            "   Custom Sections - Before Interfaces (Base)\n\n"
             "L3 Interfaces  (Layer 3 only)\n"
             "   ip routing\n"
             "   Loopbacks (when Loopbacks section enabled on profile)\n"
@@ -780,6 +922,11 @@ class GuideTab(ttk.Frame):
             "   SVIs from profile svis list (user/voice gateways, etc.)\n"
             "   Embedded interface-Vlan blocks peeled from VLAN definitions\n\n"
             "Interfaces\n"
+            "   Disable unassigned ports (Model port groups + Disabled Port "
+            "Template; assigned ports skip this)\n"
+            "   VLAN 1 shutdown\n"
+            "   OOB Management Port Gi0/0 (Model, when present and not "
+            "otherwise assigned a role)\n"
             "   Port Assignments - role templates applied per Step 2 row, "
             "including routed uplinks via Requires-IP roles with {{ ip }} / "
             "{{ mask }} from Step 3\n\n"
@@ -794,14 +941,15 @@ class GuideTab(ttk.Frame):
             "   OSPF block pasted in the profile (router-id injected from "
             "Step 3 when omitted from the paste)\n"
             "   router bgp <asn> block(s) with neighbours, user-network "
-            "advertisement, and MD5 auth\n"
+            "advertisement, and MD5 auth (plus any Advertising networks / "
+            "redistribute / aggregate-address entries)\n"
             "   Static Routes from Step 3\n"
             "   Auto default route via Default Gateway (if no user-supplied "
             "0.0.0.0/0)\n\n"
             "Line Config\n"
-            "   Line Configuration (Base)\n\n"
+            "   VTY Config (Base)\n\n"
             "Banner / End\n"
-            "   Banner Login (Base)\n"
+            "   Banner LOGIN (Base)\n"
             "   end")
 
         # ---- Tips ----
@@ -809,7 +957,7 @@ class GuideTab(ttk.Frame):
         body(
             "- All data is saved as JSON files in the data/ folder. You can "
             "back up or share these files with your team, or use File > "
-            "Export Settings to bundle them into a single ZIP.\n\n"
+            "Export ALL Settings to bundle them into a single ZIP.\n\n"
             "- You can create multiple Site Profiles for different deployment "
             "types using the same Interface Roles and Switch Models. Each "
             "profile can point at a different Base Settings set if needed.\n\n"
@@ -850,14 +998,15 @@ class GuideTab(ttk.Frame):
             "- Use the Theme menu to switch between built-in palettes or "
             "open the custom theme editor to build your own.")
 
-        # ---- Provisioner (FTD) ----
-        heading("Provisioner - FTD Firewall Setup (Tab 2)")
+    # ------------------------------------------------ Firewall Config
+    def _populate_firewall_config(self, heading, subheading, body, code):
+        heading("Firewall Config - FTD Firewall Setup")
         body(
-            "The Provisioner (tab 2) stages Cisco Firepower Threat Defense "
-            "(FTD) firewalls from factory-default to site-ready. It drives "
-            "the console cable for the day-0 wizard and the FDM/FMC REST "
-            "APIs for the rest, so a box can be brought up, upgraded, and "
-            "handed to its manager without clicking through the GUI by "
+            "The Firewall Config tab stages Cisco Firepower Threat "
+            "Defense (FTD) firewalls from factory-default to site-ready. It "
+            "drives the console cable for the day-0 wizard and the FDM/FMC "
+            "REST APIs for the rest, so a box can be brought up, upgraded, "
+            "and handed to its manager without clicking through the GUI by "
             "hand. It is independent of the switch/router tabs - "
             "none of the model / role / profile / base setup applies here.\n\n"
             "The console steps need the 'pyserial' Python package; the tab "
@@ -873,37 +1022,104 @@ class GuideTab(ttk.Frame):
             "interfaces) under a name and reload them later - type a name "
             "and click Save, or pick one from the dropdown to load it. The "
             "per-device site name and rack number are deliberately not "
-            "saved.\n"
+            "saved. Delete removes the selected profile.\n"
             "  Status light     Red = idle, amber = starting / connecting, "
-            "green = an operation is running. The transcript on the right "
-            "streams everything sent and received. 'Stop Operation' is "
-            "active only while something is running.")
+            "green = an operation is running.")
+
+        subheading("Transcript")
+        body(
+            "The transcript streams everything sent and received over the "
+            "console or FDM API. Above it:\n\n"
+            "  Stop Config Upload  Aborts whatever operation is currently "
+            "running - active only while something is running.\n"
+            "  Copy Transcript     Copies the full transcript text to the "
+            "clipboard, so you can paste it elsewhere (e.g. to share a "
+            "session for troubleshooting).")
+
+        subheading("Existing-session detection")
+        body(
+            "Every console operation checks whether the device is already "
+            "logged in before trying to log in again - the transcript notes "
+            "'existing session detected - skipping login' or 'no active "
+            "session found - logging in' at the start of the run, so it's "
+            "clear which happened. If the assumed current password is "
+            "rejected (e.g. a prior run already changed it), the login "
+            "automatically retries with the New Password field before "
+            "giving up.")
 
         subheading("Pre-Stage (before customer site info)")
         body(
             "Done on the bench, before you know the customer's details.\n\n"
-            "Step 1 - Console (serial):\n"
+            "1. Initial Console Config:\n"
             "Runs the first-boot wizard over the console cable - login, "
             "password change, connect ftd, EULA, and the management network "
             "(IP / mask / gateway, hostname, DNS, search domain). "
-            "'Run Initial Setup' performs the wizard. Two recovery tools "
-            "live here too: 'Erase Configuration' for a login-loop or "
-            "'FTD service not installed' box (do a paperclip reset first), "
-            "and 'Regenerate Certificate' for an upgrade that fails with an "
-            "expired-certificate error (Cisco CSCwd11825).\n\n"
-            "Step 2 - FDM (network):\n"
+            "'Run Initial Setup' performs the wizard.\n\n"
+            "'Change Management IP...' fixes a wrong IP/mask/gateway on a "
+            "device that has already completed the wizard - the wizard "
+            "only runs once, so re-running 'Run Initial Setup' with a "
+            "corrected IP does nothing once first-boot is done. This "
+            "button instead sends 'configure network ipv4 manual ...' "
+            "directly at the FTD CLI.\n\n"
+            "'Erase Configuration...' is the heavier recovery tool, for a "
+            "login-loop or 'FTD service not installed' box (do a "
+            "paperclip reset first). For an upgrade that fails with an "
+            "expired-certificate error (Cisco CSCwd11825), use "
+            "'Fix Web Cert (Expired)' below instead of Erase Configuration.")
+
+        subheading("2. Initial FDM Config")
+        body(
             "Talks to the FDM REST API over the management port (the IP set "
             "in step 1) to do what the config guide does in the web GUI. "
-            "'Accept EULA + 90-Day Eval' starts the evaluation license, "
-            "'Deploy Now' pushes pending changes, and 'Upload Firmware & "
-            "Upgrade' uploads an image and runs the upgrade. FDM takes "
-            "~10 minutes to come up after console setup; the upgrade reboots "
-            "on its own (~45 minutes) and the API drops mid-upgrade, which "
-            "is normal.")
+            "FDM takes ~10 minutes to come up after console setup; these "
+            "actions wait and retry for up to 10 minutes, so it's safe to "
+            "click right away.")
+
+        subheading("Actions (checklist + RUN/STOP)")
+        body(
+            "'Actions' opens a checklist that stays open while you tick "
+            "boxes - click Actions again, or click elsewhere, to close it:\n\n"
+            "  Accept EULA               Accepts the EULA / initial "
+            "provisioning.\n"
+            "  Check the 90-Day Eval     Starts the evaluation license.\n"
+            "  Run Initial Deployment    Deploys pending changes.\n\n"
+            "All three are checked by default, and each is safe to repeat "
+            "if already done. Tick whichever apply, then click the green "
+            "RUN button beside Actions - it runs the checked steps in that "
+            "order. RUN turns into a red STOP button while it's running, "
+            "tied to the same control as Stop Config Upload: clicking "
+            "either one stops whatever operation is currently running.")
+
+        subheading("Fix Web Cert (Expired)")
+        body(
+            "A dropdown with two ways to replace the FDM management web "
+            "server certificate:\n\n"
+            "  Create Local Cert     Generates a fresh self-signed "
+            "certificate, assigns it, and deploys.\n"
+            "  Add Third-Party Cert...  Opens a form to upload a CA-issued "
+            "certificate + private key (with an optional chain file and "
+            "passphrase for an encrypted key), then assigns and deploys it.\n\n"
+            "Use this to recover from an upgrade that fails with "
+            "'certificate has already expired' (out-of-box FTD 7.0.1) - "
+            "then run the upgrade again.")
+
+        subheading("Upload Firmware & Upgrade")
+        body(
+            "Browse to a firmware image, then click to upload it and start "
+            "the upgrade. Before uploading anything, it checks whether the "
+            "management web server certificate has already expired; if so, "
+            "the upload is aborted and a popup appears - 'Management Web "
+            "Server Certificate has expired. Firmware updates will fail.' "
+            "- with the same 'Create Local Cert' / 'Add Third-Party "
+            "Cert...' choices as Fix Web Cert (Expired), so you can fix it "
+            "right there instead of watching the upload fail.\n\n"
+            "Once uploading starts, it installs and reboots the device on "
+            "its own (~45 minutes); the API drops mid-upgrade, which is "
+            "normal.")
 
         subheading("Pre-Ship (after customer site info)")
         body(
-            "Step 3 - Pre-Ship (serial):\n"
+            "3. Location Config:\n"
             "Run once you have the site details. Over the console it "
             "registers the FMC manager (FMC IP + registration key), runs "
             "the management-data-interface wizard (data interface used as "
@@ -913,8 +1129,6 @@ class GuideTab(ttk.Frame):
             "(show managers / network / routes / version) to a text file "
             "named with the date, site name, and S rack number for the site "
             "records.\n\n"
-            "'Run Pre-Ship Config' does the configuration then the capture; "
+            "'Upload Config' does the configuration then the capture; "
             "'Capture Config Only' skips straight to capturing show output "
             "from an already-configured device.")
-
-

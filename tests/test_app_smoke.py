@@ -1,8 +1,9 @@
 """Smoke test: the whole App (every tab) constructs without error.
 
-This is the safety net for tab refactors - it builds Generate, Models,
-Roles, Profiles, Base, and Guide against the real bundled data and
-round-trips every profile through the editors.
+This is the safety net for tab refactors - it builds Switch Config,
+Firewall Config, Guide, and (via the Settings popup) Models, Roles,
+Profiles, Base against the real bundled data, and round-trips every
+profile through the editors.
 
 It runs in a *subprocess*: creating and destroying a Tk root pollutes the
 Tcl interpreter, so a second tk.Tk() in the same process fails on some Tk
@@ -31,9 +32,14 @@ except tk.TclError:
 root.withdraw()
 from netforge.app import App
 app = App(root)
-assert len(app.nb.tabs()) >= 5, "expected the editor tabs plus the guide"
-assert hasattr(app.profiles_tab, "bgp_blocks")
+assert len(app.nb.tabs()) == 3, (
+    "expected Switch Config, Firewall Config, and Guide in the main "
+    "notebook")
 assert hasattr(app.gen_tab, "pa_rows")
+# Models/Roles/Profiles/Base now live in the Settings popup - opening it
+# builds them fresh and stashes them on the app, same as before.
+app._open_settings_dialog()
+assert hasattr(app.profiles_tab, "bgp_blocks")
 # Load every bundled profile through the editor and run the collectors -
 # exercises the BGP/ACL/SVI sub-editors without writing to disk.
 pt = app.profiles_tab

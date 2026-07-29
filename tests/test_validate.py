@@ -4,9 +4,11 @@ import unittest
 
 from netforge.validate import (
     field_errors,
+    gateway_in_subnet,
     is_ipv4,
     is_ipv4_mask,
     is_vlan_id,
+    subnet_error,
     validate_switch_config,
 )
 
@@ -55,6 +57,38 @@ class TestFieldErrors(unittest.TestCase):
     def test_csv_all_valid(self):
         self.assertEqual(
             field_errors([("DNS", "8.8.8.8, 1.1.1.1", "ip_csv")]), [])
+
+
+class TestGatewayInSubnet(unittest.TestCase):
+    def test_gateway_in_subnet_ok(self):
+        self.assertTrue(
+            gateway_in_subnet("192.168.2.10", "255.255.255.0",
+                              "192.168.2.1"))
+
+    def test_gateway_outside_subnet_flagged(self):
+        # Regression: a live run had the mgmt IP on .2.0/24 but the
+        # gateway on .1.0/24 - the FTD wizard rejected it and NetForge
+        # kept resending the same bad value until it ran out of retries,
+        # then sat idle holding the COM port for up to 20 minutes.
+        self.assertFalse(
+            gateway_in_subnet("192.168.2.10", "255.255.255.0",
+                              "192.168.1.1"))
+
+    def test_blank_or_malformed_values_pass(self):
+        # Format errors are field_errors' job; this check stays quiet.
+        self.assertTrue(gateway_in_subnet("", "255.255.255.0",
+                                          "192.168.1.1"))
+        self.assertTrue(gateway_in_subnet("192.168.2.10", "", ""))
+        self.assertTrue(gateway_in_subnet("not-an-ip", "255.255.255.0",
+                                          "192.168.1.1"))
+
+    def test_subnet_error_message(self):
+        self.assertIsNone(
+            subnet_error("Mgmt", "10.0.0.2", "255.255.255.0", "10.0.0.1"))
+        err = subnet_error("Mgmt", "192.168.2.10", "255.255.255.0",
+                           "192.168.1.1")
+        self.assertIn("Mgmt", err)
+        self.assertIn("192.168.1.1", err)
 
 
 class TestValidateSwitchConfig(unittest.TestCase):

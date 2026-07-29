@@ -117,14 +117,27 @@ THEME_KEYS = [
     ("sel_bg",       "Item Highlight"),
 ]
 
-# Active colour palette - starts with default, updated by _load_theme()
-C = dict(THEMES["default"])
+# Active colour palette - starts with the default theme, updated by
+# _load_theme(). "voyager" is NetForge's out-of-the-box default; the
+# "default" preset is just another named option in the Theme menu.
+_DEFAULT_THEME_ID = "voyager"
+C = dict(THEMES[_DEFAULT_THEME_ID])
+
+# Fixed (not theme-driven) colours for the RUN/STOP/Delete buttons -
+# same reasoning as the status light in ftd/dialog.py: some themes swap
+# their red/green (e.g. "Chris"), which would make a STOP button read
+# as green and a RUN button read as red. "Go" and "Stop/Delete" need to
+# mean the same thing on every theme.
+_RUN_GREEN        = "#00B050"
+_RUN_GREEN_HOVER  = "#009040"
+_DANGER_RED       = "#FF0000"
+_DANGER_RED_HOVER = "#CC0000"
 
 
 def _load_theme():
     """Load the saved theme preference and apply it to C."""
     saved = load_json("theme.json", {})
-    tid = saved.get("theme", "default")
+    tid = saved.get("theme", _DEFAULT_THEME_ID)
     if tid in THEMES:
         C.update(THEMES[tid])
     else:
@@ -172,20 +185,71 @@ def apply_theme(root):
           bordercolor=[("focus", C["fg"])],
           lightcolor=[("focus", C["fg"])],
           darkcolor=[("focus", C["fg"])])
-    s.configure("Del.TButton", background=C["red"], foreground="#fff",
-                font=("Segoe UI", 9, "bold"), padding=(4, 2),
-                bordercolor=C["red"],
-                lightcolor=C["red"], darkcolor=C["red"])
+    s.configure("Del.TButton", background=_DANGER_RED, foreground="#fff",
+                # vertical padding matches TButton's so Delete/Stop sit
+                # the same height as the buttons beside them.
+                font=("Segoe UI", 9, "bold"), padding=(4, 4),
+                bordercolor=_DANGER_RED,
+                lightcolor=_DANGER_RED, darkcolor=_DANGER_RED)
     s.map("Del.TButton",
-          background=[("active", C["red_hover"])],
+          background=[("active", _DANGER_RED_HOVER)],
           bordercolor=[("focus", C["fg"])],
           lightcolor=[("focus", C["fg"])],
           darkcolor=[("focus", C["fg"])])
+    # The Actions RUN/STOP toggle - green while idle (click to run),
+    # switched to Del.TButton (red) while an operation is in progress
+    # (click to stop).
+    s.configure("Run.TButton", background=_RUN_GREEN, foreground="#fff",
+                # vertical padding matches TButton's so RUN sits the
+                # same height as the buttons beside it.
+                font=("Segoe UI", 9, "bold"), padding=(4, 4),
+                bordercolor=_RUN_GREEN,
+                lightcolor=_RUN_GREEN, darkcolor=_RUN_GREEN)
+    s.map("Run.TButton",
+          background=[("active", _RUN_GREEN_HOVER)],
+          bordercolor=[("focus", C["fg"])],
+          lightcolor=[("focus", C["fg"])],
+          darkcolor=[("focus", C["fg"])])
+    # Checkboxes inside the Actions popup (dark panel background, not
+    # the page background).
+    s.configure("ActionsMenu.TCheckbutton", background=C["bg2"],
+                foreground=C["fg"], font=("Segoe UI", 9))
+    s.map("ActionsMenu.TCheckbutton",
+          background=[("active", C["bg2"])])
+    # Dropdown buttons (e.g. Fix Web Cert) - match TButton so a menu
+    # button reads the same as the buttons beside it.
+    s.configure("TMenubutton", background=C["accent"], foreground=C["bg"],
+                font=("Segoe UI", 9, "bold"), padding=(10, 4),
+                arrowcolor=C["bg"], bordercolor=C["accent"],
+                lightcolor=C["accent"], darkcolor=C["accent"])
+    s.map("TMenubutton",
+          background=[("active", C["accent_hover"])],
+          bordercolor=[("focus", C["fg"])],
+          lightcolor=[("focus", C["fg"])],
+          darkcolor=[("focus", C["fg"])])
+    # Tabs match the buttons' theme: accent background / bg-colour text
+    # when unselected (same pairing as TButton), same trick in reverse
+    # for the selected tab (bg background needs fg-colour text back).
     s.configure("TNotebook",     background=C["bg"], borderwidth=0)
-    s.configure("TNotebook.Tab", background=C["bg2"], foreground=C["fg"],
+    s.configure("TNotebook.Tab", background=C["accent"], foreground=C["bg"],
                 padding=(14, 6), font=("Segoe UI", 9, "bold"))
     s.map("TNotebook.Tab",
-          background=[("selected", C["bg"]), ("active", C["border"])])
+          background=[("selected", C["bg"]), ("active", C["accent_hover"])],
+          foreground=[("selected", C["fg"])])
+    # The Guide tab's own custom (centerable) tab bar - same colour
+    # pairing as TNotebook.Tab so it reads as "a row of tabs" too.
+    s.configure("GuideTab.TButton", background=C["accent"],
+                foreground=C["bg"], font=("Segoe UI", 9, "bold"),
+                padding=(14, 6), bordercolor=C["accent"],
+                lightcolor=C["accent"], darkcolor=C["accent"])
+    s.map("GuideTab.TButton",
+          background=[("active", C["accent_hover"])])
+    s.configure("GuideTabActive.TButton", background=C["bg"],
+                foreground=C["fg"], font=("Segoe UI", 9, "bold"),
+                padding=(14, 6), bordercolor=C["bg"],
+                lightcolor=C["bg"], darkcolor=C["bg"])
+    s.map("GuideTabActive.TButton",
+          background=[("active", C["bg"])])
     s.configure("TCombobox", fieldbackground=C["bg_input"],
                 foreground=C["fg"], bordercolor=C["border"],
                 lightcolor=C["border"], darkcolor=C["border"],

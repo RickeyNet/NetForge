@@ -5,6 +5,7 @@ is replaced with a scripted router for the JSON endpoints, and
 http.client.HTTPSConnection is replaced for the multipart firmware upload.
 """
 
+import errno
 import io
 import json
 import os
@@ -21,6 +22,8 @@ from netforge.ftd.fdm_api import (
     FdmStopped,
     FdmUnavailable,
     _error_detail,
+    _is_host_unreachable,
+    decrypt_private_key_pem,
 )
 
 
@@ -136,6 +139,35 @@ class TestLogin(_ApiTest):
         with self.assertRaises(FdmStopped):
             self.client.login(wait=60, stop=lambda: True)
 
+    def test_login_retry_message_hints_at_unreachable_host(self):
+        # Regression: WinError 10065 (or the POSIX EHOSTUNREACH/
+        # ENETUNREACH equivalents) almost always means this PC has no
+        # network route to the device yet, not a device-side problem -
+        # the retry message should say so instead of just "not ready".
+        unreachable = OSError("A socket operation was attempted to an "
+                              "unreachable host")
+        unreachable.winerror = 10065
+        self.server.add("POST", "fdm/token", [
+            urllib.error.URLError(unreachable),
+            {"access_token": "TOK", "expires_in": 1800},
+        ])
+        msgs = []
+        self.client.log = msgs.append
+        self.client.login(wait=0.2)
+        self.assertTrue(any("no network route" in m for m in msgs),
+                        msg=f"messages: {msgs}")
+
+    def test_login_retry_message_omits_hint_for_generic_timeout(self):
+        self.server.add("POST", "fdm/token", [
+            TimeoutError("The read operation timed out"),
+            {"access_token": "TOK", "expires_in": 1800},
+        ])
+        msgs = []
+        self.client.log = msgs.append
+        self.client.login(wait=0.2)
+        self.assertFalse(any("no network route" in m for m in msgs),
+                         msg=f"messages: {msgs}")
+
     def test_request_auto_logs_in_once(self):
         self._with_token()
         self.server.add("GET", "license/smartagentconnections",
@@ -143,6 +175,34 @@ class TestLogin(_ApiTest):
         self.client.start_evaluation()
         # The token endpoint should be hit exactly once and reused.
         self.assertEqual(len(self.server.payloads("POST", "fdm/token")), 1)
+
+
+class TestIsHostUnreachable(unittest.TestCase):
+    def test_detects_windows_winerror(self):
+        exc = OSError("unreachable")
+        exc.winerror = 10065
+        self.assertTrue(_is_host_unreachable(exc))
+
+    def test_detects_posix_errno(self):
+        exc = OSError(errno.EHOSTUNREACH, "No route to host")
+        self.assertTrue(_is_host_unreachable(exc))
+
+    def test_detects_through_cause_chain(self):
+        inner = OSError("unreachable")
+        inner.winerror = 10051
+        outer = FdmUnavailable("POST fdm/token -> boom")
+        outer.__cause__ = inner
+        self.assertTrue(_is_host_unreachable(outer))
+
+    def test_generic_timeout_is_not_unreachable(self):
+        self.assertFalse(_is_host_unreachable(TimeoutError("timed out")))
+
+    def test_connection_refused_is_not_unreachable(self):
+        # Refused means something IS listening / reachable - a
+        # different situation from no route existing at all.
+        exc = ConnectionRefusedError(
+            errno.ECONNREFUSED, "Connection refused")
+        self.assertFalse(_is_host_unreachable(exc))
 
 
 class TestRequestErrors(_ApiTest):
@@ -284,6 +344,158 @@ class TestReplaceWebCert(_ApiTest):
         posted = self.server.payloads(
             "POST", "object/internalcertificates")[0]
         self.assertNotIn("certType", posted)
+
+
+class TestWebCertIsExpired(_ApiTest):
+    @staticmethod
+    def _cert_pem(not_before_days_ago, not_after_days_from_now):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+        import datetime as dt
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = x509.Name(
+            [x509.NameAttribute(NameOID.COMMON_NAME, "test")])
+        now = dt.datetime.now(dt.timezone.utc)
+        cert = (x509.CertificateBuilder()
+                .subject_name(subject)
+                .issuer_name(subject)
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(
+                    now - dt.timedelta(days=not_before_days_ago))
+                .not_valid_after(
+                    now + dt.timedelta(days=not_after_days_from_now))
+                .sign(key, hashes.SHA256()))
+        return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+    def _routes(self, cert_pem):
+        self._with_token()
+        self.server.add("GET", "devicesettings/default/webuicertificates",
+                        {"items": [{"certificate": {"id": "c-1"}}]})
+        self.server.add("GET", "object/internalcertificates/c-1",
+                        {"id": "c-1", "cert": cert_pem})
+
+    def test_expired_cert_detected(self):
+        self._routes(self._cert_pem(400, -30))
+        self.assertTrue(self.client.web_cert_is_expired())
+
+    def test_valid_cert_not_expired(self):
+        self._routes(self._cert_pem(1, 300))
+        self.assertFalse(self.client.web_cert_is_expired())
+
+    def test_none_when_no_items(self):
+        self._with_token()
+        self.server.add("GET", "devicesettings/default/webuicertificates",
+                        {"items": []})
+        self.assertIsNone(self.client.web_cert_is_expired())
+
+    def test_none_when_no_certificate_assigned(self):
+        self._with_token()
+        self.server.add("GET", "devicesettings/default/webuicertificates",
+                        {"items": [{}]})
+        self.assertIsNone(self.client.web_cert_is_expired())
+
+    def test_none_when_cert_object_has_no_pem(self):
+        self._with_token()
+        self.server.add("GET", "devicesettings/default/webuicertificates",
+                        {"items": [{"certificate": {"id": "c-1"}}]})
+        self.server.add("GET", "object/internalcertificates/c-1",
+                        {"id": "c-1"})
+        self.assertIsNone(self.client.web_cert_is_expired())
+
+    def test_none_on_request_error(self):
+        self._with_token()
+        self.server.add("GET", "devicesettings/default/webuicertificates",
+                        http_error(500, b"boom"))
+        self.assertIsNone(self.client.web_cert_is_expired())
+
+
+class TestUploadWebCert(_ApiTest):
+    """Third-party certificate upload - shares _upload_and_assign_web_cert
+    with replace_web_cert (see TestReplaceWebCert), so this only covers
+    what's specific to the third-party path: user-supplied PEM content
+    is sent through unchanged, with no cert generated locally."""
+
+    def _routes(self, existing_names=("DefaultInternalCertificate",)):
+        self._with_token()
+        self.server.add("GET", "object/internalcertificates?limit=100",
+                        {"items": [{"name": n, "certType": "SELF_SIGNED",
+                                    "id": f"c-{i}"}
+                                   for i, n in enumerate(existing_names)]})
+        self.server.add("POST", "object/internalcertificates",
+                        {"id": "c-new", "name": "whatever",
+                         "type": "internalcertificate"})
+        self.server.add("GET", "devicesettings/default/webuicertificates",
+                        {"items": [{"id": "w1", "type": "webuicertificate",
+                                    "certificate": {"id": "c-0"},
+                                    "links": {"self": "x"}}]})
+        self.server.add("PUT",
+                        "devicesettings/default/webuicertificates/w1",
+                        {"ok": 1})
+
+    def test_uploads_supplied_cert_and_key_unchanged(self):
+        self._routes()
+        cert_pem = "-----BEGIN CERTIFICATE-----\nthird-party\n-----END CERTIFICATE-----\n"
+        key_pem  = "-----BEGIN PRIVATE KEY-----\nthird-party-key\n-----END PRIVATE KEY-----\n"
+        self.client.upload_web_cert("MyCACert", cert_pem, key_pem)
+        posted = self.server.payloads(
+            "POST", "object/internalcertificates")[0]
+        self.assertEqual(posted["name"], "MyCACert")
+        self.assertEqual(posted["cert"], cert_pem)
+        self.assertEqual(posted["privateKey"], key_pem)
+        put = self.server.payloads(
+            "PUT", "devicesettings/default/webuicertificates/w1")[0]
+        self.assertEqual(put["certificate"]["id"], "c-new")
+
+    def test_name_collision_gets_a_suffix(self):
+        self._routes(existing_names=("DefaultInternalCertificate",
+                                     "MyCACert"))
+        self.client.upload_web_cert("MyCACert", "cert", "key")
+        posted = self.server.payloads(
+            "POST", "object/internalcertificates")[0]
+        self.assertEqual(posted["name"], "MyCACert-2")
+
+
+class TestDecryptPrivateKeyPem(unittest.TestCase):
+    @staticmethod
+    def _key_pem(encryption):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        return key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption).decode()
+
+    def test_unencrypted_key_passes_through(self):
+        from cryptography.hazmat.primitives import serialization
+        pem = self._key_pem(serialization.NoEncryption())
+        out = decrypt_private_key_pem(pem, "")
+        self.assertIn("PRIVATE KEY", out)
+
+    def test_encrypted_key_with_correct_passphrase(self):
+        from cryptography.hazmat.primitives import serialization
+        pem = self._key_pem(
+            serialization.BestAvailableEncryption(b"s3cret"))
+        out = decrypt_private_key_pem(pem, "s3cret")
+        self.assertIn("PRIVATE KEY", out)
+        self.assertNotIn("ENCRYPTED", out)
+
+    def test_encrypted_key_missing_passphrase_raises(self):
+        from cryptography.hazmat.primitives import serialization
+        pem = self._key_pem(
+            serialization.BestAvailableEncryption(b"s3cret"))
+        with self.assertRaises(FdmError):
+            decrypt_private_key_pem(pem, "")
+
+    def test_encrypted_key_wrong_passphrase_raises(self):
+        from cryptography.hazmat.primitives import serialization
+        pem = self._key_pem(
+            serialization.BestAvailableEncryption(b"s3cret"))
+        with self.assertRaises(FdmError):
+            decrypt_private_key_pem(pem, "wrong")
 
 
 class TestDeploy(_ApiTest):

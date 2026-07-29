@@ -55,13 +55,17 @@ class ScrollFrame(ttk.Frame):
     def __init__(self, parent):
         super().__init__(parent)
         self.canvas = tk.Canvas(self, bg=C["bg"], highlightthickness=0)
-        sb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self._sb = ttk.Scrollbar(self, orient="vertical",
+                                 command=self.canvas.yview)
         self.inner = ttk.Frame(self.canvas)
         self._win = self.canvas.create_window((0, 0), window=self.inner,
                                               anchor="nw")
-        self.canvas.configure(yscrollcommand=sb.set)
+        self.canvas.configure(yscrollcommand=self._sb.set)
         self.canvas.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        # The scrollbar itself is packed/unpacked on demand in
+        # _update_scrollbar - short content (e.g. the wizard's Step 1)
+        # shouldn't show a scrollbar that does nothing.
+        self._sb_visible = False
         # Debounce both Configure handlers: collapse per-pixel resize events
         # into one idle-time update so dragging the window edge doesn't fire
         # an O(N) bbox/itemconfig cascade for every pixel of motion.
@@ -95,6 +99,7 @@ class ScrollFrame(ttk.Frame):
             self.canvas.configure(scrollregion=self.canvas.bbox("all"))
         except tk.TclError:
             pass
+        self._update_scrollbar()
 
     def sync_scrollregion(self):
         """Force an immediate scrollregion recompute against the inner
@@ -108,19 +113,40 @@ class ScrollFrame(ttk.Frame):
             self.canvas.configure(scrollregion=(0, 0, w, h))
         except tk.TclError:
             pass
+        self._update_scrollbar()
+
+    def _update_scrollbar(self):
+        """Show the scrollbar only when the content actually overflows
+        the visible area; otherwise keep it unpacked so short screens
+        (e.g. the wizard's Step 1) don't show a scrollbar that does
+        nothing."""
+        try:
+            needed = self.inner.winfo_reqheight() > self.canvas.winfo_height()
+        except tk.TclError:
+            return
+        if needed and not self._sb_visible:
+            self._sb.pack(side="right", fill="y")
+            self._sb_visible = True
+        elif not needed and self._sb_visible:
+            self._sb.pack_forget()
+            self._sb_visible = False
+            try:
+                self.canvas.yview_moveto(0)
+            except tk.TclError:
+                pass
 
     def _on_canvas_resize(self, event):
         # Bindtag propagation routes descendant <Configure> events here too;
         # only the canvas's own resize should drive the inner-window width.
         if event.widget is not self.canvas:
             return
-        if event.width == self._last_width:
-            return
-        self._last_width = event.width
-        try:
-            self.canvas.itemconfig(self._win, width=event.width)
-        except tk.TclError:
-            pass
+        if event.width != self._last_width:
+            self._last_width = event.width
+            try:
+                self.canvas.itemconfig(self._win, width=event.width)
+            except tk.TclError:
+                pass
+        self._update_scrollbar()
 
     def _propagate_wheel_binds(self, _e=None):
         # Walk descendants ONCE per Enter and bind <MouseWheel> directly.
@@ -140,7 +166,10 @@ class ScrollFrame(ttk.Frame):
             stack.extend(w.winfo_children())
 
     def _on_wheel(self, event):
-        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        # Don't let the wheel scroll content out of view on a screen short
+        # enough that the scrollbar itself is hidden (see _update_scrollbar).
+        if self._sb_visible:
+            self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
         return "break"
 
 class _CheckList(tk.Frame):
@@ -272,8 +301,9 @@ class _CheckList(tk.Frame):
             return
         lbl.configure(fg=C["fg_dim"] if dimmed else C["fg"])
 
-    def select_all(self):
-        """Check all checkboxes. If all are already checked, uncheck all."""
-        all_checked = all(v.get() for v in self._vars.values()) if self._vars else False
+    def set_all_checked(self, checked):
+        """Set every checkbox to *checked* - backs a bound "Select All"
+        checkbox rather than a toggle button, so its own state always
+        matches what's actually checked below it."""
         for v in self._vars.values():
-            v.set(not all_checked)
+            v.set(checked)

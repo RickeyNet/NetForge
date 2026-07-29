@@ -1,8 +1,11 @@
 """Form helpers, dialogs, and context menus."""
 
-import tkinter as tk
-from tkinter import ttk
+import json
 
+import tkinter as tk
+from tkinter import filedialog, ttk
+
+from netforge.data.storage import save_json
 from netforge.ui.theme import C
 from netforge.ui.win_theme import _apply_icon
 
@@ -233,6 +236,98 @@ def _toggle_hidden_batch(tab, category, singular):
     else:
         _dialog("Hidden" if action_hide else "Visible",
                 f"{len(names)} {singular}s are now {verb}.")
+
+
+def _category_store(app, category):
+    """(live dict, save-callback) for a hidden-item category - shared by
+    _export_checked / _import_items. The dict is the actual live object
+    (not a copy), so callers can update() it in place."""
+    if category == "models":
+        return app.models, lambda: save_json("models.json", app.models)
+    if category == "roles":
+        return app.roles, lambda: save_json("roles.json", app.roles)
+    if category == "profiles":
+        return app.profiles, lambda: save_json("profiles.json", app.profiles)
+    if category == "base_sets":
+        sets = app.base.setdefault("sets", {})
+        return sets, lambda: save_json("base_settings.json", app.base)
+    raise ValueError(f"unknown category: {category}")
+
+
+def _export_checked(tab, category, singular):
+    """Export the checked items on *tab* (falls back to the single-click
+    selection, like _toggle_hidden_batch) to a JSON file that
+    _import_items can read back in - on this install or another one.
+    """
+    names = tab.lb.get_checked()
+    if not names:
+        sel = tab.lb.get_selected()
+        if not sel:
+            _dialog("No Selection",
+                    f"Select a {singular} (or check one or more) to "
+                    "export.", "warning")
+            return
+        names = [sel]
+    src, _save = _category_store(tab.app, category)
+    items = {n: src[n] for n in names if n in src}
+    path = filedialog.asksaveasfilename(
+        defaultextension=".json",
+        initialfile=f"NetForge_{category}.json",
+        filetypes=[("JSON", "*.json"), ("All files", "*.*")])
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"netforge_export": category, "items": items}, f,
+                      indent=2)
+        _dialog("Exported",
+                f"{len(items)} {singular}(s) exported to:\n{path}")
+    except Exception as exc:
+        _dialog("Export Error", str(exc), "error")
+
+
+def _import_items(tab, category, singular):
+    """Import items previously written by _export_checked, merging into
+    the live data. Existing names are overwritten, after confirmation.
+    """
+    path = filedialog.askopenfilename(
+        filetypes=[("JSON", "*.json"), ("All files", "*.*")])
+    if not path:
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+    except Exception as exc:
+        _dialog("Import Error", str(exc), "error")
+        return
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if (not isinstance(payload, dict)
+            or payload.get("netforge_export") != category
+            or not isinstance(items, dict) or not items):
+        _dialog("Invalid File",
+                f"'{path}' is not a valid NetForge {singular} export.",
+                "error")
+        return
+    dest, save = _category_store(tab.app, category)
+    existing = sorted(n for n in items if n in dest)
+    msg = f"Import {len(items)} {singular}(s)?"
+    if existing:
+        msg += ("\n\n" + f"{len(existing)} already exist and will be "
+                "overwritten:\n" + ", ".join(existing))
+    if not _ask("Import", msg):
+        return
+    dest.update(items)
+    save()
+    tab._refresh()
+    if hasattr(tab.app, "gen_tab"):
+        tab.app.gen_tab.refresh_combos()
+    if category == "base_sets" and hasattr(tab.app, "profiles_tab"):
+        try:
+            tab.app.profiles_tab.base_set_cb["values"] = \
+                tab.app._visible_base_set_names()
+        except Exception:
+            pass
+    _dialog("Imported", f"{len(items)} {singular}(s) imported.")
 
 
 def _center_over(dlg, parent):
