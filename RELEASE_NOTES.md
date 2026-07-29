@@ -1,3 +1,31 @@
+# NetForge v1.6.0 - Release Notes
+
+A GUI-reorganization and workflow release: the one-time setup editors move out of the way of daily use, the Firewall Config tab gets clearer names and a couple of new recovery tools, and the pre-ship config capture is readable instead of run-on jargon.
+
+## Settings Popup: One-Time Setup Out of the Way
+
+- **Switch Models, Interface Roles, Site Profiles, and Base Settings move into a "Settings" popup**, opened from the Switch Config tab instead of living as permanent tabs on the main window. The day-to-day tab (config generation) is no longer competing for space with the editors you only touch during initial setup.
+- **Clearer top-level tab names** - "Generator" is now "Switch Config" and "Provisioner" is now "Firewall Config", matching what each tab actually does.
+
+## Firewall Config: Renamed Sub-Tabs and New Recovery Tools
+
+- **Sub-tabs renamed for clarity** - "Initial Console Config", "Initial FDM Config", and "Location Config" replace the previous, less descriptive names.
+- **New "Change Management IP..." button** on Initial Console Config - fixes a wrong IP/mask/gateway on a device that already completed the day-0 wizard, since re-running Initial Setup does nothing once first-boot is done.
+- **EULA / eval / deploy steps consolidated under Actions** - "Accept EULA," "Check the 90-Day Eval," and "Run Initial Deployment" now live in an Actions checklist with a single RUN button, instead of three separate buttons.
+- **Upload Firmware & Upgrade checks for an expired web cert first** - if the management web server certificate has already expired, the upload is stopped before it can fail partway through, with an immediate choice to create a local cert or add a third-party cert and fix it right there.
+- **Location Config recovers a stuck terminal** - previous config pushes that hit a syntax error could leave a command line dangling and unsubmitted, so later commands piled onto it instead of running. The console flow now checks the terminal's state and clears a stale line before sending the next command, instead of assuming the prompt is ready.
+- **Device config capture is readable** - capturing `show managers`, `show network`, `show startup-config | include rout`, and `show version` used to produce one run-on jumble; each command's output is now captured and saved cleanly on its own.
+
+## Transcript: Clearer Stop Control
+
+- **Stop button moved above the transcript and renamed "Stop Config Upload"** - more visible and more descriptive than its previous position and label.
+
+## Acknowledgments
+
+Thanks to Rickey Cornett for his contributions to this release.
+
+---
+
 # NetForge v1.5.5 - Release Notes
 
 The first release hardened against a real Firepower 1010 (FTD 7.0.1) staged end to end. Everything here fixes something that actually broke on the bench: the day-0 console wizard, the FDM REST steps that time out or drop mid-request, and the expired-certificate upgrade failure that now has a one-click recovery.
