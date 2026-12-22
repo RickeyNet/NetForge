@@ -12,7 +12,8 @@ ignore = ["E702"]
 [tool.pyright]
 # Static type/usage checking. Catches the same class of issues your editor's
 # Pylance surfaces (bad kwargs, attribute typos, None-access). Checked against
-# the supported runtime (3.13 everywhere: dev, build, CI).
+# 3.13, the oldest supported runtime: CI lints on 3.13 and runs the tests on
+# 3.13 and 3.14, so code must not rely on anything newer than 3.13.
 include = ["netforge"]
 pythonVersion = "3.13"
 typeCheckingMode = "basic"
