@@ -82,14 +82,17 @@ class TestGoodFile(unittest.TestCase):
 
     def test_other_columns_and_header_spellings(self):
         r = one_row(
-            "sw-01,c9300-48p,site a,ops,corp.example,10.9.0.2,"
+            "sw-01,c9300-48p,site a,ops,pw9,corp.example,10.9.0.2,"
             "255.255.255.0,WO-7,10 Users; 20 Voice,1.1.1.1",
-            header="HOST NAME,model,profile,username,Domain-Name,oob_ip,"
-                   "OOB Mask,Work Order,VLAN Definitions,router id\n")
+            header="HOST NAME,model,profile,username,Password,Domain-Name,"
+                   "oob_ip,OOB Mask,Work Order,VLAN Definitions,router id\n")
         self.assertEqual(r["problems"], [])
         self.assertEqual((r["model"], r["profile"]), ("C9300-48P", "Site A"))
         sw = r["sw"]
         self.assertEqual(sw["local_username"], "ops")
+        self.assertEqual(
+            sw["users"],
+            [{"name": "ops", "password": "pw9", "privilege": 15}])
         self.assertEqual(sw["domain_name"], "corp.example")
         self.assertEqual(sw["oob_ip"], "10.9.0.2")
         self.assertEqual(sw["oob_mask"], "255.255.255.0")
@@ -217,6 +220,32 @@ class TestProblems(unittest.TestCase):
         r = one_row("sw-01,C9300-48P,Site A,extra",
                     header="Hostname,Model,Profile\n")
         self.assertProblem(r, "more values than the header")
+
+    def test_username_without_password(self):
+        header = "Hostname,Model,Profile,Username,Password\n"
+        # A blank password cell, and no password column at all.
+        for r in (one_row("sw-01,C9300-48P,Site A,ops,", header=header),
+                  one_row("sw-01,C9300-48P,Site A,ops",
+                          header="Hostname,Model,Profile,Username\n")):
+            self.assertEqual(r["problems"],
+                             ["Password is missing for user 'ops'"])
+            self.assertIsNone(r["sw"])
+        # A password alone still gives the default user; neither is fine.
+        r = one_row("sw-01,C9300-48P,Site A,,pw", header=header)
+        self.assertEqual(r["problems"], [])
+        self.assertEqual(r["sw"]["users"][0]["name"], "admin")
+        r = one_row("sw-01,C9300-48P,Site A,,", header=header)
+        self.assertEqual(r["problems"], [])
+
+    def test_row_without_a_password_writes_no_file(self):
+        rows = parse("Hostname,Model,Profile,Username\n"
+                     "sw-01,C9300-48P,Site A,ops\n")
+        with tempfile.TemporaryDirectory() as folder:
+            out = generate_batch(rows, folder, MODELS, PROFILES, {}, {})
+            self.assertEqual(out[0]["status"], "failed")
+            self.assertEqual(out[0]["problems"],
+                             ["Password is missing for user 'ops'"])
+            self.assertEqual(os.listdir(folder), [])
 
     def test_several_problems_in_one_row(self):
         r = one_row(",C9999,Nowhere,,bad")

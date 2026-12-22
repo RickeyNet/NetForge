@@ -210,6 +210,12 @@ def parse_batch_text(text, models, profiles):
                     f"Stack size: '{s}' is not a number from 1 to "
                     f"{MAX_STACK}")
 
+        # A named user with no password would be written to the config
+        # with a blank secret.
+        if values["local_username"] and not values["admin_password"]:
+            problems.append(
+                f"Password is missing for user '{values['local_username']}'")
+
         sw = _build_sw(values)
         model = dict((models or {}).get(model_name) or {})
         if stack is not None:
