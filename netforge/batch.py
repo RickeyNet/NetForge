@@ -19,7 +19,8 @@ import time
 
 from netforge.data.base_settings import resolve_base
 from netforge.render import render_config
-from netforge.ui.filename_template import apply_filename_template
+from netforge.ui.filename_template import (
+    apply_filename_template, safe_file_name)
 from netforge.validate import validate_switch_config
 
 # Canonical column -> other accepted spellings (after normalizing).
@@ -426,7 +427,10 @@ def generate_batch(rows, folder, models, profiles, roles, base_root,
                     "filename_template", DEFAULT_FILENAME_TEMPLATE),
                 hostname=sw["hostname"], model=r["model"],
                 profile=r["profile"], work_order=sw.get("work_order", ""))
-            path = os.path.join(folder, name + (extension or ""))
+            # Checked again with the extension on: "sw1" + "." or an
+            # empty extension must not end in a dot or name a device.
+            path = os.path.join(
+                folder, safe_file_name(name + (extension or "")))
             out["path"] = path
             os.makedirs(folder, exist_ok=True)
             try:

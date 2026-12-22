@@ -591,6 +591,24 @@ class TestGenerateBatch(unittest.TestCase):
         self.assertEqual(os.path.dirname(out[0]["path"]), self.folder)
         self.assertEqual(self.files(), ["....sw-01.txt"])
 
+    def test_device_names_become_ordinary_files(self):
+        for host, ext, expected in (("CON", ".txt", "_CON.txt"),
+                                    ("nul", "", "_nul"),
+                                    ("COM1", ".cfg", "_COM1.cfg")):
+            with self.subTest(host=host, ext=ext):
+                out = self.run_batch(B_HEADER + _row(host), extension=ext)
+                self.assertEqual(out[0]["status"], "written", out)
+                self.assertEqual(os.path.basename(out[0]["path"]), expected)
+                self.assertIn(expected, self.files())
+                self.assertIn("hostname", self.read(expected))
+
+    def test_name_never_ends_in_a_dot(self):
+        out = self.run_batch(B_HEADER + _row("sw-01"),
+                             template="{{ hostname }}.", extension="")
+        self.assertEqual(out[0]["status"], "written", out)
+        self.assertEqual(os.path.basename(out[0]["path"]), "sw-01")
+        self.assertEqual(self.files(), ["sw-01"])
+
     def test_model_or_profile_gone_since_parsing(self):
         rows = parse_batch_text(B_HEADER + _row("sw-01"), self.models,
                                 self.profiles)
