@@ -28,12 +28,13 @@ def _uses_values(text):
         if not match:
             continue
         value = match.group(1)
-        if value[:1] in "\"'":
+        if value[:1] in ('"', "'"):
             # Quoted: the value ends at the closing quote.
             value = value[1:].split(value[0], 1)[0]
         else:
-            # Unquoted: a " #" starts a trailing comment.
-            value = re.split(r"\s+#", value, maxsplit=1)[0]
+            # Unquoted: a " #" starts a trailing comment (so does a "#"
+            # right after the colon, which leaves the value empty).
+            value = re.split(r"(?:^|\s+)#", value, maxsplit=1)[0]
         yield number, value.strip()
 
 
@@ -97,6 +98,22 @@ class TestWorkflows(unittest.TestCase):
             [(2, "actions/checkout@v7"), (4, "actions/setup-python@v7"),
              (6, "bare/action")],
         )
+
+    def test_empty_uses_fails_clearly(self):
+        # Nothing after the colon must be reported as "names no version",
+        # not crash the check.
+        text = (
+            "steps:\n"
+            "  - uses:\n"
+            "  - uses:   \n"
+            "  - uses: # see owner/repo@v1\n"
+            "  - uses: ''\n"
+            '  - uses: ""\n'
+        )
+        found = list(_uses_values(text))
+        self.assertEqual(found, [(n, "") for n in range(2, 7)])
+        for _, value in found:
+            self.assertFalse(_names_version(value))
 
 
 class TestDependabot(unittest.TestCase):
