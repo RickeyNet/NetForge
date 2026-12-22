@@ -1,8 +1,9 @@
-"""Batch generation from CSV: the parser.
+"""Batch generation from CSV: the parser and the file writer.
 
-Reads a CSV with one switch per row and turns each row into the same
-``sw`` dict the Generate tab builds (``GenerateTab._sw_dict``), or into a
-list of problems. No UI and no rendering here.
+The parser reads a CSV with one switch per row and turns each row into
+the same ``sw`` dict the Generate tab builds (``GenerateTab._sw_dict``),
+or into a list of problems. :func:`generate_batch` then renders each good
+row and writes one config file per switch. No UI here.
 
 The header row names the fields. Names are matched loosely (case, spaces,
 dashes and underscores don't matter) and common spellings are accepted,
@@ -11,8 +12,12 @@ e.g. ``Management IP``, ``mgmt_ip`` and ``mgmt-ip`` are the same column.
 
 import csv
 import io
+import os
 import re
 
+from netforge.data.base_settings import resolve_base
+from netforge.render import render_config
+from netforge.ui.filename_template import apply_filename_template
 from netforge.validate import validate_switch_config
 
 # Canonical column -> other accepted spellings (after normalizing).
@@ -40,6 +45,8 @@ for _canon, _others in _ALIASES.items():
         _COLUMN[_n] = _canon
 
 MAX_STACK = 16
+# The Generate tab's fallback when the base settings name no template.
+DEFAULT_FILENAME_TEMPLATE = "{{ hostname }}_{{ model }}_{{ profile }}"
 _DEFAULT_USERNAME = "admin"
 
 
@@ -245,3 +252,128 @@ def parse_batch_csv(path, models, profiles):
     """
     with open(path, "rb") as f:
         return parse_batch_text(_decode(f.read()), models, profiles)
+
+
+def _default_port_assignments(profile):
+    """The profile's own port assignments, as Step 2 of the wizard hands
+    them to the renderer when the user changes nothing: rows without an
+    interface or a role (or marked "unassigned") are left out."""
+    pas = []
+    for pa in profile.get("port_assignments") or []:
+        iface = (pa.get("interfaces") or "").strip()
+        role = pa.get("role") or ""
+        if iface and role and role != "unassigned":
+            pas.append({"interfaces": iface, "role": role,
+                        "description": (pa.get("description") or "").strip()})
+    return pas
+
+
+def _write_new(path, text):
+    """Write ``text`` to ``path`` only if nothing is there yet.
+
+    Raises FileExistsError when the name is taken. The text goes to a
+    temporary file first and is given its real name only when complete,
+    so an interrupted run never leaves a half-written config under a
+    real name (which a rerun would then skip as "already exists").
+    """
+    if os.path.lexists(path):
+        raise FileExistsError(path)
+    folder, name = os.path.split(path)
+    tmp = os.path.join(folder, f".{name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        try:
+            # A hard link never replaces an existing name, on any OS.
+            os.link(tmp, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            # No hard links here (some network / FAT drives): create the
+            # file exclusively instead; still never an overwrite.
+            with open(path, "x", encoding="utf-8") as f:
+                f.write(text)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def generate_batch(rows, folder, models, profiles, roles, base_root,
+                   template=None, extension=".txt"):
+    """Render every good row from the parser and write one file each.
+
+    ``rows`` is the list :func:`parse_batch_csv` returns. ``models``,
+    ``profiles`` and ``roles`` are the app's dicts and ``base_root`` its
+    base settings (``{"sets": ..., "default": ...}``); each row uses the
+    base set its profile names, as the Generate tab does. Files go into
+    ``folder`` (created if missing), named by ``template`` or, when that
+    is None, by the base set's ``filename_template``.
+
+    Nothing is ever overwritten, and one bad row never stops the rest.
+    Returns one outcome dict per row, in order:
+
+    - ``row`` / ``hostname``: from the parsed row
+    - ``status``: ``"written"``, ``"skipped"`` (a file with that name is
+      already there, from before or from an earlier row) or ``"failed"``
+    - ``path``: the file written, or the one in the way; None for a row
+      that failed before a name was chosen
+    - ``problems``: why it was skipped or failed; empty when written
+    - ``warnings``: advisory validation messages; the file is still
+      written
+    """
+    outcomes = []
+    for r in rows or []:
+        out = {"row": r.get("row"), "hostname": r.get("hostname", ""),
+               "status": "failed", "path": None, "problems": [],
+               "warnings": []}
+        outcomes.append(out)
+        try:
+            sw = r.get("sw")
+            if r.get("problems") or not sw:
+                out["problems"] = list(r.get("problems") or
+                                       ["Row has no settings to render"])
+                continue
+            if r.get("model") not in (models or {}):
+                out["problems"] = [f"Unknown model '{r.get('model')}'"]
+                continue
+            if r.get("profile") not in (profiles or {}):
+                out["problems"] = [f"Unknown profile '{r.get('profile')}'"]
+                continue
+            model = dict(models[r["model"]])
+            if r.get("stack_size") is not None:
+                model["stack_members"] = r["stack_size"]
+            profile = dict(profiles[r["profile"]])
+            profile["port_assignments"] = _default_port_assignments(profile)
+            base = resolve_base(base_root, profile.get("base_set") or None)
+
+            errors, warnings = validate_switch_config(
+                model, profile, roles or {}, base, sw)
+            out["warnings"] = list(warnings)
+            if errors:
+                out["problems"] = list(errors)
+                continue
+            text = render_config(model, profile, roles or {}, base, sw)
+
+            name = apply_filename_template(
+                template if template is not None else base.get(
+                    "filename_template", DEFAULT_FILENAME_TEMPLATE),
+                hostname=sw["hostname"], model=r["model"],
+                profile=r["profile"], work_order=sw.get("work_order", ""))
+            path = os.path.join(folder, name + (extension or ""))
+            out["path"] = path
+            os.makedirs(folder, exist_ok=True)
+            try:
+                _write_new(path, text)
+            except FileExistsError:
+                out["status"] = "skipped"
+                taken = os.path.basename(path)
+                out["problems"] = [
+                    f"A file named '{taken}' already exists; not overwritten"]
+                continue
+            out["status"] = "written"
+        except Exception as exc:  # one bad row must not stop the batch
+            out["status"] = "failed"
+            out["problems"] = [f"Could not generate: {exc}"]
+    return outcomes

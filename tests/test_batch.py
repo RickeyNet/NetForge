@@ -1,10 +1,14 @@
-"""Tests for the batch CSV parser."""
+"""Tests for the batch CSV parser and the batch file writer."""
 
+import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from netforge.batch import parse_batch_csv, parse_batch_text
+from netforge import batch
+from netforge.batch import generate_batch, parse_batch_csv, parse_batch_text
 
 MODELS = {
     "C9300-48P": {"provision": "c9300-48p", "stack_members": 1,
@@ -235,6 +239,239 @@ class TestFiles(unittest.TestCase):
         r = parse_batch_text(GOOD, {}, None)[0]
         self.assertIn("Unknown model 'C9300-48P'", r["problems"])
         self.assertIn("Unknown profile 'Site A'", r["problems"])
+
+
+# ── Writing the files, with the profiles the app ships ──────────────────
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+
+
+def _bundled(name):
+    return json.loads((DATA / name).read_text(encoding="utf-8"))
+
+
+B_MODEL = "C9300-24S-A"
+B_PROFILE = "Cisco L3 Baseline (example)"   # has default port assignments
+B_PROFILE_2 = "Layer 2"
+B_HEADER = "Hostname,Model,Profile,Stack Size,Management IP,Mask,Gateway\n"
+
+
+def _row(host, profile=B_PROFILE, model=B_MODEL, ip="10.0.0.11"):
+    return f"{host},{model},{profile},,{ip},255.255.255.0,10.0.0.1\n"
+
+
+class TestGenerateBatch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.models = _bundled("models.json")
+        cls.profiles = _bundled("profiles.json")
+        cls.roles = _bundled("roles.json")
+        cls.base = _bundled("base_settings.json")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = os.path.join(tmp.name, "out")   # not created yet
+
+    def run_batch(self, text, **kw):
+        rows = parse_batch_text(text, self.models, self.profiles)
+        kw.setdefault("template", "{{ hostname }}")
+        return generate_batch(rows, self.folder, self.models, self.profiles,
+                              self.roles, self.base, **kw)
+
+    def files(self):
+        return sorted(os.listdir(self.folder))
+
+    def read(self, name):
+        with open(os.path.join(self.folder, name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_success_writes_one_file_per_switch(self):
+        out = self.run_batch(B_HEADER + _row("sw-01")
+                             + _row("sw-02", B_PROFILE_2, ip="10.0.0.12"))
+        self.assertEqual([o["status"] for o in out], ["written", "written"],
+                         out)
+        self.assertEqual([o["row"] for o in out], [2, 3])
+        self.assertEqual([o["problems"] for o in out], [[], []])
+        self.assertEqual(self.files(), ["sw-01.txt", "sw-02.txt"])
+        self.assertEqual(out[0]["path"],
+                         os.path.join(self.folder, "sw-01.txt"))
+        cfg = self.read("sw-01.txt")
+        self.assertIn("hostname sw-01", cfg)
+        self.assertNotIn("sw-02", cfg)
+        self.assertIn("hostname sw-02", self.read("sw-02.txt"))
+
+    def test_matches_render_config_with_default_port_assignments(self):
+        from netforge.data.base_settings import resolve_base
+        from netforge.render import render_config
+        rows = parse_batch_text(B_HEADER + _row("sw-01"), self.models,
+                                self.profiles)
+        self.run_batch(B_HEADER + _row("sw-01"))
+        profile = self.profiles[B_PROFILE]
+        self.assertTrue(profile["port_assignments"])
+        expected = render_config(
+            self.models[B_MODEL], profile, self.roles,
+            resolve_base(self.base, profile.get("base_set")), rows[0]["sw"])
+        cfg = self.read("sw-01.txt")
+        self.assertEqual(cfg, expected)
+        # The profile's default assignments made it into the config.
+        for pa in profile["port_assignments"]:
+            self.assertIn(pa["description"], cfg)
+
+    def test_blank_and_unassigned_default_assignments_are_left_out(self):
+        profiles = {"P": {"port_assignments": [
+            {"interfaces": "GigabitEthernet1/0/1", "role": "unassigned"},
+            {"interfaces": "GigabitEthernet1/0/2", "role": ""},
+            {"interfaces": " ", "role": "X"},
+            {"interfaces": " GigabitEthernet1/0/3 ", "role": "X",
+             "description": " up "}]}}
+        self.assertEqual(
+            batch._default_port_assignments(profiles["P"]),
+            [{"interfaces": "GigabitEthernet1/0/3", "role": "X",
+              "description": "up"}])
+        self.assertEqual(batch._default_port_assignments({}), [])
+
+    def test_stack_size_from_the_row_is_used(self):
+        text = (B_HEADER + f"sw-01,{B_MODEL},{B_PROFILE_2},3,10.0.0.11,"
+                "255.255.255.0,10.0.0.1\n")
+        seen = {}
+        real = batch.render_config
+
+        def spy(model, *a):
+            seen["stack"] = model.get("stack_members")
+            return real(model, *a)
+
+        with mock.patch.object(batch, "render_config", spy):
+            out = self.run_batch(text)
+        self.assertEqual(out[0]["status"], "written", out)
+        self.assertEqual(seen["stack"], 3)
+        self.assertNotEqual(self.models[B_MODEL].get("stack_members"), 3)
+
+    def test_bad_row_among_good_ones(self):
+        out = self.run_batch(B_HEADER + _row("sw-01")
+                             + _row("sw-02", model="C9999")
+                             + _row("sw-03", ip="10.0.0.13"))
+        self.assertEqual([o["status"] for o in out],
+                         ["written", "failed", "written"], out)
+        self.assertEqual(out[1]["row"], 3)
+        self.assertIn("Unknown model 'C9999'", out[1]["problems"])
+        self.assertIsNone(out[1]["path"])
+        self.assertEqual(self.files(), ["sw-01.txt", "sw-03.txt"])
+
+    def test_row_that_fails_to_render_does_not_stop_the_rest(self):
+        real = batch.render_config
+
+        def flaky(model, profile, roles, base, sw):
+            if sw["hostname"] == "sw-02":
+                raise RuntimeError("boom")
+            return real(model, profile, roles, base, sw)
+
+        with mock.patch.object(batch, "render_config", flaky):
+            out = self.run_batch(B_HEADER + _row("sw-01") + _row("sw-02")
+                                 + _row("sw-03"))
+        self.assertEqual([o["status"] for o in out],
+                         ["written", "failed", "written"], out)
+        self.assertIn("boom", out[1]["problems"][0])
+        self.assertEqual(self.files(), ["sw-01.txt", "sw-03.txt"])
+
+    def test_row_that_cannot_be_written_does_not_stop_the_rest(self):
+        real = batch._write_new
+
+        def flaky(path, text):
+            if path.endswith("sw-01.txt"):
+                raise PermissionError("denied")
+            return real(path, text)
+
+        with mock.patch.object(batch, "_write_new", flaky):
+            out = self.run_batch(B_HEADER + _row("sw-01") + _row("sw-02"))
+        self.assertEqual([o["status"] for o in out], ["failed", "written"])
+        self.assertIn("denied", out[0]["problems"][0])
+        self.assertEqual(self.files(), ["sw-02.txt"])
+
+    def test_existing_file_is_skipped_not_overwritten(self):
+        os.makedirs(self.folder)
+        with open(os.path.join(self.folder, "sw-01.txt"), "w") as f:
+            f.write("mine")
+        out = self.run_batch(B_HEADER + _row("sw-01")
+                             + _row("sw-02", ip="10.0.0.12"))
+        self.assertEqual([o["status"] for o in out], ["skipped", "written"],
+                         out)
+        self.assertIn("already exists", out[0]["problems"][0])
+        self.assertEqual(out[0]["path"],
+                         os.path.join(self.folder, "sw-01.txt"))
+        self.assertEqual(self.read("sw-01.txt"), "mine")
+        self.assertEqual(self.files(), ["sw-01.txt", "sw-02.txt"])
+
+    def test_two_rows_with_the_same_file_name(self):
+        out = self.run_batch(B_HEADER + _row("sw-01")
+                             + _row("sw-02", B_PROFILE_2, ip="10.0.0.12"),
+                             template="{{ model }}")
+        self.assertEqual([o["status"] for o in out], ["written", "skipped"],
+                         out)
+        self.assertEqual(self.files(), [B_MODEL + ".txt"])
+        self.assertIn("hostname sw-01", self.read(B_MODEL + ".txt"))
+
+    def test_running_again_skips_everything_and_changes_nothing(self):
+        text = B_HEADER + _row("sw-01") + _row("sw-02", ip="10.0.0.12")
+        self.run_batch(text)
+        os.remove(os.path.join(self.folder, "sw-02.txt"))   # as if cut short
+        before = self.read("sw-01.txt")
+        out = self.run_batch(text)
+        self.assertEqual([o["status"] for o in out], ["skipped", "written"])
+        self.assertEqual(self.read("sw-01.txt"), before)
+        self.assertEqual(self.files(), ["sw-01.txt", "sw-02.txt"])
+
+    def test_no_temporary_files_left_behind(self):
+        self.run_batch(B_HEADER + _row("sw-01") + _row("sw-01"))
+        self.run_batch(B_HEADER + _row("sw-01"))
+        self.assertEqual(self.files(), ["sw-01.txt"])
+
+    def test_without_hard_links_still_never_overwrites(self):
+        with mock.patch.object(batch.os, "link",
+                               side_effect=OSError("unsupported")):
+            first = self.run_batch(B_HEADER + _row("sw-01"))
+            second = self.run_batch(B_HEADER + _row("sw-01"))
+        self.assertEqual(first[0]["status"], "written")
+        self.assertEqual(second[0]["status"], "skipped")
+        self.assertEqual(self.files(), ["sw-01.txt"])
+
+    def test_default_name_comes_from_the_base_settings_template(self):
+        from netforge.data.base_settings import resolve_base
+        from netforge.ui.filename_template import apply_filename_template
+        out = self.run_batch(B_HEADER + _row("sw-01"), template=None)
+        self.assertEqual(out[0]["status"], "written", out)
+        profile = self.profiles[B_PROFILE]
+        tpl = resolve_base(self.base, profile.get("base_set"))[
+            "filename_template"]
+        expected = apply_filename_template(
+            tpl, hostname="sw-01", model=B_MODEL, profile=B_PROFILE,
+            work_order="") + ".txt"
+        self.assertEqual(self.files(), [expected])
+
+    def test_unsafe_characters_cannot_leave_the_folder(self):
+        out = self.run_batch(B_HEADER + _row("sw-01"),
+                             template="../../{{ hostname }}")
+        self.assertEqual(out[0]["status"], "written", out)
+        self.assertEqual(os.path.dirname(out[0]["path"]), self.folder)
+        self.assertEqual(self.files(), ["....sw-01.txt"])
+
+    def test_model_or_profile_gone_since_parsing(self):
+        rows = parse_batch_text(B_HEADER + _row("sw-01"), self.models,
+                                self.profiles)
+        out = generate_batch(rows, self.folder, {}, self.profiles,
+                             self.roles, self.base)
+        self.assertEqual(out[0]["status"], "failed")
+        self.assertIn("Unknown model", out[0]["problems"][0])
+        out = generate_batch(rows, self.folder, self.models, None,
+                             self.roles, self.base)
+        self.assertIn("Unknown profile", out[0]["problems"][0])
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_no_rows(self):
+        self.assertEqual(self.run_batch(""), [])
+        self.assertEqual(generate_batch(None, self.folder, {}, {}, {}, {}),
+                         [])
+        self.assertFalse(os.path.exists(self.folder))
 
 
 if __name__ == "__main__":
