@@ -286,8 +286,8 @@ print("SNAPSHOTS_OK")
 """
 
 
-# Filters the Switch Models and Interface Roles lists with their search
-# boxes, then edits, renames, duplicates and deletes the one item left
+# Filters the Switch Models, Interface Roles and Site Profiles lists with
+# their search boxes, then edits, renames, duplicates and deletes the one item left
 # showing and checks the right entry changed. Runs on a temp data folder.
 _FILTER = r"""
 import os
@@ -305,7 +305,9 @@ storage.DATA_DIR = os.path.join(tmp.name, "data")
 import netforge.app as appmod
 import netforge.tabs.models as mmod
 import netforge.tabs.roles as rmod
-for mod in (mmod, rmod):
+import netforge.tabs.profiles as pmod
+import netforge.ui.helpers as hmod
+for mod in (mmod, rmod, pmod, hmod):
     mod._dialog = lambda *a, **k: None
     mod._ask = lambda *a, **k: True
 
@@ -396,6 +398,39 @@ check(app.models_tab, app.models, "models.json", edit_model,
 check(app.roles_tab, app.roles, "roles.json", edit_role,
       lambda r: r.get("commands") == "switchport mode access")
 
+def edit_profile(tab):
+    tab.domain_e.delete(0, "end"); tab.domain_e.insert(0, "lab.example")
+check(app.profiles_tab, app.profiles, "profiles.json", edit_profile,
+      lambda p: p.get("domain_name") == "lab.example")
+
+# Site Profiles: Hide / unhide while filtered only touches profiles that
+# are still shown - checked rows first, else the selected row.
+tab, store = app.profiles_tab, app.profiles
+lb, box = tab.lb, tab.search
+store.clear()
+for n in ("Alpha-One", "Beta-Two", "beta-Three", "Gamma"):
+    store[n] = {}
+box.set("")
+tab._new()
+tab._refresh()
+lb.select_all()
+box.set("beta")
+tab._toggle_hide()
+assert app.hidden["profiles"] == {"Beta-Two", "beta-Three"}, app.hidden
+assert sorted(storage.load_json("hidden.json", {})["profiles"]) == [
+    "Beta-Two", "beta-Three"]
+assert lb.names() == [] and box.query() == "beta"
+tab.show_hidden.set(True)
+tab._refresh()
+assert lb.names() == ["Beta-Two", "beta-Three"], lb.names()
+box.set("THREE")
+lb._click(lb.names()[0])
+tab._toggle_hide()
+assert app.hidden["profiles"] == {"Beta-Two"}, app.hidden
+assert lb.names() == ["beta-Three"] and lb.get_selected() == "beta-Three"
+box.set("")
+assert lb.names() == ["Alpha-One", "Beta-Two", "beta-Three", "Gamma"]
+
 root.destroy()
 tmp.cleanup()
 print("FILTER_OK")
@@ -440,7 +475,7 @@ class TestAppSmoke(unittest.TestCase):
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("SNAPSHOTS_OK", proc.stdout)
 
-    def test_search_filters_models_and_roles_and_edits_the_right_item(self):
+    def test_search_filters_models_roles_and_profiles_and_edits_the_right_item(self):
         proc = subprocess.run(
             [sys.executable, "-c", _FILTER],
             cwd=_REPO_ROOT, capture_output=True, text=True)

@@ -32,7 +32,7 @@ Feature ideas based on the current app structure and product scope.
 - [x] Add clone/duplicate actions for models, roles, and profiles
   Most edits will be variants of an existing object. A duplicate action would be faster and safer than creating each item from scratch.
 
-- [ ] Add search and filtering in the editor tabs
+- [x] Add search and filtering in the editor tabs
   Search boxes for models, roles, and profiles would keep the UI usable once teams build a larger library of templates.
 
 - [ ] Add partial import/export

@@ -26,7 +26,7 @@ from netforge.ui.helpers import (
 )
 from netforge.ui.l3_grid import L3EntryGrid, _L3_UI_ALIAS
 from netforge.ui.theme import C
-from netforge.ui.widgets import PanedWindow, ScrollFrame, _CheckList
+from netforge.ui.widgets import PanedWindow, ScrollFrame, SearchBox, _CheckList
 # BGP sub-editor lives in its own module; re-export the parse helpers so
 # existing importers (and tests) keep finding them on this module.
 from netforge.tabs.profiles_bgp import (  # noqa: F401
@@ -49,6 +49,10 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
         self.l3_profile_grids = {}
         self.acl_blocks = []   # list of dicts: one per ACL editor block
         self.bgp_blocks = []   # list of dicts: one per BGP instance block
+        # Name of the profile loaded in the form. Kept apart from the
+        # list's selection so Save still renames the right profile when a
+        # search has filtered it out of the list.
+        self._current = None
         self._build()
 
     def _build(self):
@@ -64,6 +68,9 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
                         variable=self.show_hidden,
                         command=self._refresh
                         ).pack(anchor="w", padx=4)
+        self.search = SearchBox(left, on_change=self._on_search)
+        self.search.pack(fill="x", padx=4, pady=(4, 0))
+        _attach_context_menu(self.search.entry)
         self.lb = _CheckList(left, on_click=self._on_select)
         self.lb.pack(fill="both", expand=True, padx=4, pady=4)
         bf = ttk.Frame(left); bf.pack(fill="x", padx=4, pady=4)
@@ -359,15 +366,30 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
         self._refresh()
 
     # -- list helpers --
-    def _refresh(self):
+    def _refresh(self, keep_checked=False):
         if self.show_hidden.get():
             names = list(self.app.profiles.keys())
         else:
             names = self.app.visible_keys("profiles")
-        self.lb.populate(names)
+        names = self.search.filter(names)
+        self.lb.populate(names, keep_checked=keep_checked)
         for n in names:
             if self.app.is_hidden("profiles", n):
                 self.lb.set_dim(n, True)
+        # Keep the profile in the form highlighted if it is still listed.
+        if self._current not in self.app.profiles:
+            self._current = None
+        if self._current:
+            self.lb.highlight(self._current)
+
+    def _on_search(self):
+        self._refresh(keep_checked=True)
+
+    def _reveal(self, name):
+        """Refresh, dropping the search if it would hide *name*."""
+        if not self.search.matches(name):
+            self.search.clear()      # refreshes through _on_search
+        self._refresh()
 
     def _toggle_hide(self):
         _toggle_hidden_batch(self, "profiles", "profile")
@@ -835,6 +857,7 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
     def _on_select(self, name=None):
         if not name:
             return
+        self._current = name
         p = self.app.profiles.get(name, {})
 
         self.name_e.delete(0, "end"); self.name_e.insert(0, name)
@@ -927,6 +950,7 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
             self.base_set_cb.set("")
 
     def _new(self):
+        self._current = None
         self.lb.clear_selection()
         self.name_e.delete(0, "end")
         self.domain_e.delete(0, "end")
@@ -964,7 +988,7 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
         new_name = _copy_name(name, self.app.profiles)
         self.app.profiles[new_name] = data
         save_json("profiles.json", self.app.profiles)
-        self._refresh()
+        self._reveal(new_name)
         self.app.gen_tab.refresh_combos()
         self.lb.select(new_name)
 
@@ -1005,7 +1029,7 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
                             "role": r["role"].get(),
                             "description": r["desc"].get().strip()})
 
-        old = self.lb.get_selected()
+        old = self._current
         if old and old != name and old in self.app.profiles:
             del self.app.profiles[old]
 
@@ -1096,7 +1120,8 @@ class ProfilesTab(BgpEditorMixin, ttk.Frame):
 
         self.app.profiles[name] = data
         save_json("profiles.json", self.app.profiles)
-        self._refresh()
+        self._current = name
+        self._reveal(name)
         if name in self.app.profiles:
             self.lb.select(name)
         self.app.gen_tab.refresh_combos()
