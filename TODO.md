@@ -105,19 +105,21 @@ Feature ideas based on the current app structure and product scope.
 - [x] Build validation and compatibility warnings first
   This is the highest-leverage improvement because it reduces bad configs without changing the basic workflow. (Done: format + duplicate-interface errors and undefined-variable + model/stack interface-compatibility warnings, all in `netforge/validate.py`.)
 
-- [ ] Add duplicate actions next
-  This is a small implementation with immediate day-to-day value.
+- [x] Add duplicate actions next
+  This is a small implementation with immediate day-to-day value. (Done: a "Duplicate" button and `_duplicate` method on the Models, Roles, Profiles, and Base tabs in `netforge/tabs/`, naming copies via `_copy_name` in `netforge/ui/helpers.py`.)
 
 - [ ] Add batch generation after that
   This turns the tool from a single-switch helper into a stronger operational workflow tool.
 
 ## Code Refactoring: Break `NetForge.py` into Modules
 
-The current `NetForge.py` is a single ~7,300-line file. It is well-organized internally (clear section dividers, consistent helper naming), but its size is the bottleneck for code review, testing, and onboarding. The goal of this refactor is to split the file into a `netforge/` package without changing behavior, user-visible data, or the PyInstaller build output.
+Status: the file split (Phases 1 to 6) is done. `NetForge.py` is now an 18-line entry shim over the `netforge/` package; the plan below is kept as a record, and only the Follow-ups at the end are still open.
+
+`NetForge.py` was a single ~7,300-line file. It was well-organized internally (clear section dividers, consistent helper naming), but its size was the bottleneck for code review, testing, and onboarding. The goal of this refactor was to split the file into a `netforge/` package without changing behavior, user-visible data, or the PyInstaller build output.
 
 ### Target Layout
 
-`NetForge.py` becomes a thin entry point (`from netforge.app import main; main()`). Everything else moves into a package:
+`NetForge.py` becomes a thin entry point (`from netforge.app import main; main()`). Everything else moves into a package. This was the plan; where the code ended up differently is listed under "As Built" below.
 
 ```
 netforge/
@@ -149,25 +151,39 @@ netforge/
     guide.py                         # GuideTab
 ```
 
+### As Built (differences from the target layout)
+
+- The bundled-data merge is `merge_bundled_data` in `netforge/data/storage.py`, not `ui/win_theme.py`; `ui/win_theme.py` holds only the DWM window styling.
+- `_attach_context_menu` and `_dark_listbox` live in `netforge/ui/helpers.py`, not `ui/widgets.py`.
+- The filename helper is public: `apply_filename_template` in `netforge/ui/filename_template.py`.
+- Modules added since the plan was written: `render/l3.py`, `ui/l3_grid.py`, `tabs/profiles_bgp.py`, `serial_common.py`, `push_errors.py`, `validate.py`, and the `ftd/` package (`console.py`, `dialog.py`, `fdm_api.py`).
+- Current sizes: `tabs/generate.py` ~1,485 lines, `tabs/profiles.py` ~1,105 lines.
+
 ### Phasing (safest-first, one commit per module move)
 
-- [ ] **Phase 1 - Pure leaves (no UI coupling).**
+- [x] **Phase 1 - Pure leaves (no UI coupling).**
   Extract `data/storage.py`, `data/base_settings.py`, `data/iface.py`, `ui/filename_template.py`. These import nothing from the rest of the codebase, so they are risk-free. Add a tiny `tests/` directory with unit tests against the data + filename-template helpers before moving on - this is the safety net for everything else.
+  Done: `netforge/data/storage.py`, `data/base_settings.py`, `data/iface.py`, and `netforge/ui/filename_template.py`, with unit tests in `tests/test_storage.py`, `test_base_settings.py`, `test_iface.py`, and `test_filename_template.py`.
 
-- [ ] **Phase 2 - UI primitives.**
+- [x] **Phase 2 - UI primitives.**
   Extract `ui/win_theme.py`, `ui/theme.py`, `ui/widgets.py`, `ui/helpers.py`. Still no dependency on tabs or render. Verify dark-mode and DWM titlebar styling still work on Win 11.
+  Done: `netforge/ui/win_theme.py`, `ui/theme.py`, `ui/widgets.py`, `ui/helpers.py` (import-checked by `tests/test_imports.py`, theme by `tests/test_theme.py`). The manual Win 11 dark-mode/titlebar check is not recorded in the repo.
 
-- [ ] **Phase 3 - Renderer package.**
+- [x] **Phase 3 - Renderer package.**
   Extract `render/sections.py`, `render/normalize.py`, `render/render.py`. The renderer is mostly pure (input dict -> output string), so add snapshot tests against a known-good config output *before* moving the code. These tests will catch the most likely regression class (subtly different config output).
+  Done: `netforge/render/` (`sections.py`, `normalize.py`, `render.py`, plus `l3.py`), with golden snapshot tests in `tests/test_render_snapshot.py` against `tests/fixtures/`.
 
-- [ ] **Phase 4 - Dialogs.**
+- [x] **Phase 4 - Dialogs.**
   Extract `serial_push.py` and `ui/theme_editor.py`. Depend only on UI primitives. Smoke-test the console-push dialog against a real switch (or a serial loopback) since pyserial behavior cannot easily be unit-tested.
+  Done: `netforge/serial_push.py` (`_SerialPushDialog`) and `netforge/ui/theme_editor.py` (`_ThemeEditorDialog`); push logic is covered by `tests/test_serial_push.py`. The real-switch smoke test is not recorded in the repo.
 
-- [ ] **Phase 5 - Tabs, one at a time, smallest first.**
+- [x] **Phase 5 - Tabs, one at a time, smallest first.**
   Order: `guide.py` -> `models.py` -> `roles.py` -> `base.py` -> `generate.py` -> `profiles.py`. Each tab move is its own commit; if the app breaks, the bisect points at exactly one tab. The two mega-tabs (`generate.py`, `profiles.py`) go last because they are the most likely to surface cross-tab coupling issues.
+  Done: `netforge/tabs/` holds `guide.py`, `models.py`, `roles.py`, `base.py`, `generate.py`, and `profiles.py` (moved together in one commit, not one per tab); `tests/test_app_smoke.py` builds the whole App.
 
-- [ ] **Phase 6 - App shell + entry point.**
+- [x] **Phase 6 - App shell + entry point.**
   Move `App`, `_set_windows_app_id`, and `main` into `netforge/app.py`. Reduce `NetForge.py` to a ~10-line shim. Update `NetForge.spec` if needed so PyInstaller still picks up the new package.
+  Done: `App`, `_set_windows_app_id`, and `main` are in `netforge/app.py`; `NetForge.py` is an 18-line shim; `NetForge.spec` uses `collect_submodules('netforge')` for hidden imports.
 
 ### Tricky Bits
 
