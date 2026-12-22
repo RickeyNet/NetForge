@@ -1,0 +1,8 @@
+# Development, test and build tools. Install alongside the runtime deps:
+#   pip install -r requirements.txt -r requirements-dev.txt
+pytest
+ruff
+bandit[toml]
+pyright
+pyinstaller
+pyyaml
