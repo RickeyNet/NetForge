@@ -1,0 +1,6 @@
+# Runtime dependencies, as loose ranges. requirements.txt is generated from
+# this file with exact pins - edit here, then regenerate:
+#   pip-compile --upgrade --strip-extras --allow-unsafe requirements.in
+jinja2>=3.1
+pyserial>=3.5
+cryptography>=42
