@@ -22,6 +22,7 @@ Feature ideas based on the current app structure and product scope.
 
 - [ ] Add per-project settings snapshots
   Save timestamped backups of models, roles, profiles, and base settings so users can roll back bad edits without replacing everything from a ZIP import.
+  Started: storage only in `netforge/data/snapshots.py` (create, list, restore with an undo snapshot, keep newest 20), tested in `tests/test_snapshots.py`. No UI yet.
 
 - [ ] Add a saveable generation session
   Save and reload the Step 1 to Step 3 wizard state for a switch that is in progress, including chosen model, profile, assignments, and switch details.
