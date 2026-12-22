@@ -540,6 +540,255 @@ print("COMPARE_OK")
 """
 
 
+# Presses Export... and Import... on the Switch Models, Interface Roles
+# and Site Profiles tabs: a role is exported, deleted and imported back
+# equal; a name clash is cancelled, overwritten and imported under a new
+# name; a profile import warns about roles that don't exist. File pickers
+# and pop-ups are replaced, and data and files live in a temp folder.
+_PARTIAL = r"""
+import json
+import os
+import sys
+import tempfile
+import tkinter as tk
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+tmp = tempfile.TemporaryDirectory()
+from netforge.data import storage
+storage.DATA_DIR = os.path.join(tmp.name, "data")
+import netforge.app as appmod
+import netforge.tabs.models as mmod
+import netforge.tabs.roles as rmod
+import netforge.tabs.profiles as pmod
+import netforge.ui.helpers as hmod
+import netforge.ui.partial_io as pio
+
+told, save_to, open_from, clash, asked = [], [""], [""], [None], []
+for mod in (mmod, rmod, pmod, hmod):
+    mod._dialog = lambda *a, **k: None
+    mod._ask = lambda *a, **k: True
+pio._dialog = lambda title, msg, kind="info": told.append((title, kind, msg))
+pio.filedialog.asksaveasfilename = lambda **kw: save_to[0]
+pio.filedialog.askopenfilename = lambda **kw: open_from[0]
+def fake_clash(kind, name, suggestion):
+    asked.append((kind, name, suggestion))
+    answer = clash[0]
+    return answer.pop(0) if isinstance(answer, list) else answer
+real_clash = pio._ask_clash
+pio._ask_clash = fake_clash
+
+app = appmod.App(root)
+out = os.path.join(tmp.name, "out")
+os.makedirs(out)
+
+def buttons(w):
+    found = []
+    for c in w.winfo_children():
+        if c.winfo_class() == "TButton":
+            found.append(c)
+        found.extend(buttons(c))
+    return found
+def button(tab, text):
+    hit = [b for b in buttons(tab) if b.cget("text") == text]
+    assert len(hit) == 1, (text, hit)
+    return hit[0]
+
+# Every tab has the two buttons right after Duplicate.
+for tab in (app.models_tab, app.roles_tab, app.profiles_tab):
+    dup = button(tab, "Duplicate")
+    row = [b.cget("text") for b in buttons(dup.master)]
+    i = row.index("Duplicate")
+    assert row[i + 1:i + 3] == ["Export...", "Import..."], row
+
+# ---- role: export, delete, import back, equal ----
+tab, store = app.roles_tab, app.roles
+store.clear()
+ROLE = {"commands": "switchport mode access\n spanning-tree portfast",
+        "requires_ip": True}
+store["Access Port"] = json.loads(json.dumps(ROLE))
+store["Trunk"] = {"commands": "switchport mode trunk"}
+storage.save_json("roles.json", store)
+tab._refresh(); tab._new()
+
+# nothing selected, then the picker cancelled: no file
+save_to[0] = os.path.join(out, "never.json")
+button(tab, "Export...").invoke()
+assert told[-1][0] == "No Selection" and not os.listdir(out), told
+tab.lb._click("Access Port")
+save_to[0] = ""
+button(tab, "Export...").invoke()
+assert len(told) == 1 and not os.listdir(out)
+
+role_file = save_to[0] = os.path.join(out, "access.role.json")
+button(tab, "Export...").invoke()
+assert told[-1][0] == "Exported" and "plain text" not in told[-1][2], told
+with open(role_file, encoding="utf-8") as f:
+    payload = json.load(f)
+assert payload["kind"] == "role" and payload["name"] == "Access Port"
+assert payload["data"] == ROLE
+
+tab._delete()
+assert "Access Port" not in store
+assert "Access Port" not in storage.load_json("roles.json", {})
+
+# picker cancelled: nothing happens
+open_from[0] = ""
+n = len(told)
+button(tab, "Import...").invoke()
+assert len(told) == n and "Access Port" not in store
+
+open_from[0] = role_file
+button(tab, "Import...").invoke()
+assert store["Access Port"] == ROLE, store
+assert storage.load_json("roles.json", {})["Access Port"] == ROLE
+assert store["Trunk"] == {"commands": "switchport mode trunk"}
+assert told[-1][:2] == ("Imported", "info") and "imported" in told[-1][2]
+assert tab.lb.get_selected() == "Access Port" and not asked
+assert tab.name_e.get() == "Access Port"
+assert tab.cmds.get("1.0", "end").strip() == ROLE["commands"]
+
+# ---- name clash: cancel, overwrite, new name ----
+EDITED = {"commands": "shutdown"}
+store["Access Port"] = dict(EDITED)
+storage.save_json("roles.json", store)
+tab.lb._click("Access Port")
+n = len(told)
+clash[0] = None
+button(tab, "Import...").invoke()
+assert asked[-1] == ("role", "Access Port", "Access Port (2)"), asked
+assert store["Access Port"] == EDITED and len(told) == n
+assert storage.load_json("roles.json", {})["Access Port"] == EDITED
+
+clash[0] = ("overwrite", None)
+button(tab, "Import...").invoke()
+assert store["Access Port"] == ROLE and len(store) == 2, store
+assert storage.load_json("roles.json", {})["Access Port"] == ROLE
+assert "replaced" in told[-1][2], told[-1]
+# the form showed the old text; it now shows the imported one
+assert tab.cmds.get("1.0", "end").strip() == ROLE["commands"]
+
+clash[0] = ("rename", "Access Port (2)")
+button(tab, "Import...").invoke()
+assert store["Access Port (2)"] == ROLE and len(store) == 3, store
+assert storage.load_json("roles.json", {})["Access Port (2)"] == ROLE
+assert tab.lb.get_selected() == "Access Port (2)"
+
+# a new name that is taken too asks again, about that name
+clash[0] = [("rename", "Trunk"), None]
+before = json.dumps(store, sort_keys=True)
+n = len(asked)
+button(tab, "Import...").invoke()
+assert [a[1] for a in asked[n:]] == ["Access Port", "Trunk"], asked[n:]
+assert json.dumps(store, sort_keys=True) == before
+
+# a hidden role, with a search that hides it: both give way
+clash[0] = ("overwrite", None)
+app.toggle_hidden("roles", "Access Port")
+tab.search.set("zzz")
+assert tab.lb.names() == []
+button(tab, "Import...").invoke()
+assert not app.is_hidden("roles", "Access Port")
+assert tab.search.query() == "" and tab.lb.get_selected() == "Access Port"
+
+# ---- a role file on the Models tab, and a damaged file ----
+models_before = json.dumps(app.models, sort_keys=True)
+button(app.models_tab, "Import...").invoke()
+assert told[-1][:2] == ("Import", "error"), told[-1]
+assert "holds a role, not a model" in told[-1][2]
+bad = os.path.join(out, "bad.json")
+with open(bad, "w", encoding="utf-8") as f:
+    f.write("{not json")
+open_from[0] = bad
+button(app.models_tab, "Import...").invoke()
+assert told[-1][:2] == ("Import", "error"), told[-1]
+assert json.dumps(app.models, sort_keys=True) == models_before
+
+# ---- model round trip ----
+tab, store = app.models_tab, app.models
+store.clear()
+MODEL = {"provision": "c9300-24s", "stack_members": 2,
+         "port_groups": [{"prefix": "GigabitEthernet1/0/", "start": 1, "end": 24}]}
+store["C9300"] = json.loads(json.dumps(MODEL))
+storage.save_json("models.json", store)
+tab._refresh(); tab.lb._click("C9300")
+model_file = save_to[0] = os.path.join(out, "c9300.model.json")
+button(tab, "Export...").invoke()
+tab._delete()
+assert "C9300" not in store
+open_from[0] = model_file
+button(tab, "Import...").invoke()
+assert store["C9300"] == MODEL and tab.provision_e.get() == "c9300-24s"
+assert storage.load_json("models.json", {})["C9300"] == MODEL
+assert "C9300" in app.gen_tab.model_cb["values"]
+
+# ---- profile: plain-text note on export, missing roles on import ----
+tab, store = app.profiles_tab, app.profiles
+store.clear()
+PROFILE = {"domain_name": "lab.example", "port_assignments": [
+    {"ports": "1-4", "role": "Access Port", "description": "users"},
+    {"ports": "5", "role": "Ghost Role", "description": "gone"},
+    {"ports": "6", "role": "unassigned", "description": ""}]}
+store["Site A"] = json.loads(json.dumps(PROFILE))
+storage.save_json("profiles.json", store)
+tab._refresh(); tab.lb._click("Site A")
+profile_file = save_to[0] = os.path.join(out, "site-a.profile.json")
+button(tab, "Export...").invoke()
+assert told[-1][0] == "Exported" and "plain text" in told[-1][2], told[-1]
+tab._delete()
+assert "Site A" not in store
+open_from[0] = profile_file
+button(tab, "Import...").invoke()
+assert store["Site A"] == PROFILE
+assert storage.load_json("profiles.json", {})["Site A"] == PROFILE
+title, kind, msg = told[-1]
+assert (title, kind) == ("Imported", "warning"), told[-1]
+assert "Ghost Role" in msg and "Access Port" not in msg, msg
+assert "Site A" in app.gen_tab.profile_cb["values"]
+
+# with the role present there is nothing to warn about
+app.roles["Ghost Role"] = {"commands": "shutdown"}
+storage.save_json("roles.json", app.roles)
+clash[0] = ("overwrite", None)
+button(tab, "Import...").invoke()
+assert told[-1][:2] == ("Imported", "info"), told[-1]
+
+# ---- the real clash dialog: each button gives its answer ----
+# The window is kept off the desktop and "waiting" presses a button.
+press = [None]
+class Hidden(tk.Toplevel):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.withdraw()
+    def grab_set(self):
+        pass
+    def wait_window(self, window=None):
+        text, typed = press[0]
+        if typed is not None:
+            entry = [w for w in self.winfo_children()[1].winfo_children()
+                     if w.winfo_class() == "TEntry"][0]
+            assert entry.get() == "Trunk (2)", entry.get()
+            entry.delete(0, "end"); entry.insert(0, typed)
+        [b for b in buttons(self) if b.cget("text") == text][0].invoke()
+        if self.winfo_exists():
+            self.destroy()
+pio.tk.Toplevel = Hidden
+def answer(text, typed=None):
+    press[0] = (text, typed)
+    return real_clash("role", "Trunk", "Trunk (2)")
+assert answer("Overwrite") == ("overwrite", None)
+assert answer("Cancel") is None
+assert answer("Import as New Name", "  Uplink ") == ("rename", "Uplink")
+assert answer("Import as New Name", "   ") is None   # blank name: stays open
+
+root.destroy()
+tmp.cleanup()
+print("PARTIAL_OK")
+"""
+
+
 class TestAppSmoke(unittest.TestCase):
     def test_app_builds_all_tabs(self):
         proc = subprocess.run(
@@ -600,6 +849,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"compare dialog failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("COMPARE_OK", proc.stdout)
+
+    def test_export_and_import_round_trip_a_role_and_handle_name_clashes(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _PARTIAL],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"partial export/import failed\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("PARTIAL_OK", proc.stdout)
 
 
 if __name__ == "__main__":

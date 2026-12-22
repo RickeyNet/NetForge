@@ -35,8 +35,9 @@ Feature ideas based on the current app structure and product scope.
 - [x] Add search and filtering in the editor tabs
   Search boxes for models, roles, and profiles would keep the UI usable once teams build a larger library of templates.
 
-- [ ] Add partial import/export
+- [x] Add partial import/export
   Export or import a single model, role, or profile instead of only moving the full settings bundle.
+  Done: file handling in `netforge/data/partial.py` (tested in `tests/test_partial.py`); "Export..." and "Import..." buttons beside Duplicate on the Switch Models, Interface Roles and Site Profiles tabs (`netforge/ui/partial_io.py`). A name clash offers overwrite, a new name or cancel, and a profile import lists roles that don't exist here.
 
 - [x] Add a config diff view
   Compare the newly generated config against a previously saved config or the current preview so engineers can see exactly what changed.

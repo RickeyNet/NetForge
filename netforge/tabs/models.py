@@ -15,6 +15,7 @@ from netforge.ui.helpers import (
     _section,
     _toggle_hidden_batch,
 )
+from netforge.ui.partial_io import export_selected, import_into
 from netforge.ui.widgets import PanedWindow, ScrollFrame, SearchBox, _CheckList
 
 class ModelsTab(ttk.Frame):
@@ -49,6 +50,8 @@ class ModelsTab(ttk.Frame):
         bf = ttk.Frame(left); bf.pack(fill="x", padx=4, pady=4)
         ttk.Button(bf, text="New",        command=self._new).pack(side="left", padx=2)
         ttk.Button(bf, text="Duplicate",  command=self._duplicate).pack(side="left", padx=2)
+        ttk.Button(bf, text="Export...",  command=self._export).pack(side="left", padx=2)
+        ttk.Button(bf, text="Import...",  command=self._import).pack(side="left", padx=2)
         ttk.Button(bf, text="Select All", command=self.lb.select_all).pack(side="left", padx=2)
         ttk.Button(bf, text="Hide",       command=self._toggle_hide).pack(side="left", padx=2)
         ttk.Button(bf, text="Delete",     command=self._delete,
@@ -173,6 +176,12 @@ class ModelsTab(ttk.Frame):
         self._reveal(new_name)
         self.app.gen_tab.refresh_combos()
         self.lb.select(new_name)
+
+    def _export(self):
+        export_selected(self, "model")
+
+    def _import(self):
+        import_into(self, "model")
 
     def _delete(self):
         names = self.lb.get_checked()
