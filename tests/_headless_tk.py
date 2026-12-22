@@ -15,16 +15,29 @@ Tests only: nothing under netforge/ imports this. Use it by importing it
 * in a child process a test launches - put ``import tests._headless_tk``
   at the top of the child script (the child's cwd must be the repo root).
 
-Not covered: the native message / file-chooser boxes (tkinter.messagebox,
-tkinter.filedialog), which are not Tk windows, and raw ``tk.call("wm", ...)``
-calls that bypass the tkinter methods. Note that wait_window() on a dialog
-still blocks until the dialog is destroyed, exactly as it does on screen.
+The native boxes (tkinter.messagebox, tkinter.filedialog,
+tkinter.colorchooser) are not Tk windows and cannot be hidden: opening one
+would put a window on the desktop and wait for a person. With this module
+imported they raise NativeDialogBlocked instead, so a test that reaches one
+fails at once and says so. A test that needs an answer from such a box
+replaces the function it calls (for example with unittest.mock.patch).
+
+Not covered: raw ``tk.call("wm", ...)`` / ``tk.call("tk_messageBox", ...)``
+calls that bypass the tkinter classes. Note that wait_window() on a dialog
+(tkinter.simpledialog included) still blocks until the dialog is destroyed,
+exactly as it does on screen.
 """
 
 try:
     import tkinter as _tk
+    import tkinter.commondialog as _commondialog
 except ImportError:  # Python built without Tk - nothing to hide.
     _tk = None
+    _commondialog = None
+
+
+class NativeDialogBlocked(RuntimeError):
+    """A test tried to open a native message, file or colour box."""
 
 # Window attributes that show the window or put it above others.
 _BLOCKED_ATTRS = {"-topmost", "-fullscreen", "-zoomed"}
@@ -108,6 +121,17 @@ def _install():
     Misc.grab_set_global = _noop
     # Would wait forever for a window that is never shown.
     Misc.wait_visibility = _noop
+
+    # messagebox, filedialog and colorchooser all open through this one
+    # method; it would show an OS window and block until someone answers.
+    def show(self, **options):
+        raise NativeDialogBlocked(
+            f"{type(self).__module__}.{type(self).__name__} "
+            f"({getattr(self, 'command', None)}) would open a native box on "
+            "the desktop and wait for a person; replace the call in the "
+            "test (e.g. unittest.mock.patch) instead of opening it")
+
+    _commondialog.Dialog.show = show
 
 
 _install()

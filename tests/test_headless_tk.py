@@ -95,5 +95,56 @@ class TestHeadlessTk(unittest.TestCase):
         self.assertIn("HEADLESS_OK", proc.stdout)
 
 
+class TestNativeBoxesBlocked(unittest.TestCase):
+    """Message, file and colour boxes fail at once instead of opening."""
+
+    def setUp(self):
+        try:
+            import tkinter  # noqa: F401
+        except ImportError:
+            self.skipTest("Tk unavailable")
+        import tests._headless_tk as helper
+        self.blocked = helper.NativeDialogBlocked
+
+    def test_every_native_box_raises(self):
+        from tkinter import colorchooser, filedialog, messagebox
+        calls = [
+            lambda: messagebox.showinfo("t", "m"),
+            lambda: messagebox.showwarning("t", "m"),
+            lambda: messagebox.showerror("t", "m"),
+            lambda: messagebox.askyesno("t", "m"),
+            lambda: messagebox.askokcancel("t", "m"),
+            lambda: messagebox.askquestion("t", "m"),
+            lambda: messagebox.askretrycancel("t", "m"),
+            lambda: messagebox.askyesnocancel("t", "m"),
+            lambda: filedialog.askopenfilename(),
+            lambda: filedialog.askopenfilenames(),
+            lambda: filedialog.asksaveasfilename(),
+            lambda: filedialog.askdirectory(),
+            lambda: filedialog.askopenfile(),
+            lambda: filedialog.asksaveasfile(),
+            lambda: colorchooser.askcolor(),
+        ]
+        for i, call in enumerate(calls):
+            with self.subTest(call=i):
+                with self.assertRaises(self.blocked):
+                    call()
+
+    def test_no_default_root_is_created(self):
+        import tkinter
+        from tkinter import messagebox
+        before = tkinter._default_root
+        with self.assertRaises(self.blocked):
+            messagebox.showinfo("t", "m")
+        self.assertIs(tkinter._default_root, before)
+
+    def test_a_patched_box_still_answers(self):
+        from unittest import mock
+        from tkinter import filedialog
+        with mock.patch.object(filedialog, "askopenfilename",
+                               return_value="x.txt"):
+            self.assertEqual(filedialog.askopenfilename(), "x.txt")
+
+
 if __name__ == "__main__":
     unittest.main()
