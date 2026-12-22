@@ -1145,6 +1145,175 @@ tmp.cleanup()
 print("SESSION_OK")
 """
 
+# Step 3 flags a badly formatted address when focus leaves the field: an
+# error border plus a one-line reason beneath it, both gone once the value
+# is valid or empty. Focus is moved with in-process events only, and the
+# model, roles and profiles live in memory, so no data file is touched.
+_INLINE = r"""
+import sys
+import tkinter as tk
+from tkinter import ttk
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+import netforge.tabs.generate as gmod
+from netforge.app import App
+from netforge.ui.theme import C
+
+told = []
+gmod._dialog = lambda title, msg, kind="info": told.append((title, msg))
+gmod._ask = lambda *a, **k: True
+
+app = App(root)
+app._push_recent = lambda *a, **k: None   # keep data/recent.json untouched
+app.models["Inl-Model"] = {"stack_members": 1, "port_groups": [
+    {"prefix": "GigabitEthernet1/0/", "start": 1, "end": 4}]}
+app.roles["Inl-Routed"] = {"commands": "no switchport", "requires_ip": True}
+app.profiles["Inl-L3"] = {
+    "layer3": True, "allow_per_switch_vlans": True,
+    "svis": [{"vlan": "20", "description": "users"}],
+    "port_assignments": [
+        {"interfaces": "GigabitEthernet1/0/1", "role": "Inl-Routed"}]}
+app.profiles["Inl-L2"] = {"port_assignments": []}
+tab = app.gen_tab
+tab.refresh_combos()
+tab.model_cb.set("Inl-Model")
+tab.profile_cb.set("Inl-L2")
+tab._step1_next()
+tab._step2_next()
+root.update()
+
+def put(w, text):
+    w.delete(0, "end")
+    w.insert(0, text)
+
+def leave(w):
+    w.event_generate("<FocusOut>")
+    root.update()
+
+def reason(w):
+    # The error line packed directly beneath the field's row, or None.
+    row = w.master
+    after = row.master.pack_slaves()
+    nxt = after[after.index(row) + 1:][:1]
+    if nxt and str(nxt[0].cget("style")) == "Error.TLabel":
+        return str(nxt[0].cget("text"))
+    return None
+
+def marked(w):
+    flagged = str(w.cget("style")) == "Invalid.TEntry"
+    assert flagged == (reason(w) is not None), (w.get(), reason(w))
+    return flagged
+
+ip = tab.mgmt_ip
+assert not marked(ip)
+
+# A bad value: nothing while typing, the marker once focus leaves.
+put(ip, "10.1.1")
+root.update()
+assert not marked(ip)
+leave(ip)
+assert marked(ip)
+assert reason(ip) == "Management IP: '10.1.1' is not a valid IPv4 address"
+style = ttk.Style(root)
+assert style.lookup("Invalid.TEntry", "bordercolor") == C["error"]
+assert style.lookup("Invalid.TEntry", "bordercolor", ["focus"]) == C["error"]
+assert style.lookup("Error.TLabel", "foreground") == C["error"]
+
+# Still bad while typing: the reason follows the text. Good: both clear
+# at once, before focus moves on.
+ip.insert("end", ".999")
+assert marked(ip) and "'10.1.1.999'" in reason(ip)
+ip.delete(len(ip.get()) - 2, "end")
+assert ip.get() == "10.1.1.9" and not marked(ip)
+leave(ip)
+assert not marked(ip)
+
+# Bad again, then emptied: an empty field is never flagged.
+put(ip, "nope")
+leave(ip)
+assert marked(ip)
+put(ip, "")
+leave(ip)
+assert not marked(ip)
+
+# Mask, gateway and the VLAN ID of an SVI row get the same check.
+put(tab.mgmt_mask, "255.0.255.0")
+leave(tab.mgmt_mask)
+assert marked(tab.mgmt_mask) and "subnet mask" in reason(tab.mgmt_mask)
+put(tab.gateway, "10.1.1.")
+leave(tab.gateway)
+assert marked(tab.gateway)
+
+# A Layer 3 profile hides Management IP / Subnet Mask: the reason line
+# goes with the row instead of being left behind on the form.
+form = tab.gateway.master.master
+lines = lambda: [w for w in form.pack_slaves()
+                 if str(w.cget("style")) == "Error.TLabel"]
+assert len(lines()) == 2
+tab._step3_back()
+tab._show_step(0)
+tab.profile_cb.set("Inl-L3")
+tab._step1_next()
+tab._step2_next()
+root.update()
+assert tab.mgmt_mask.master.winfo_manager() == ""
+assert str(tab.mgmt_mask.cget("style")) != "Invalid.TEntry"
+assert len(lines()) == 1 and marked(tab.gateway)
+svi = tab.svi_ip_rows[0]
+put(svi["vlan"], "4095")
+leave(svi["vlan"])
+assert marked(svi["vlan"]) and "VLAN ID (1-4094)" in reason(svi["vlan"])
+put(svi["vlan"], "20")
+leave(svi["vlan"])
+assert not marked(svi["vlan"])
+routed = tab.l3_ip_rows[0]
+put(routed["ip"], "1.2.3")
+leave(routed["ip"])
+assert marked(routed["ip"])
+assert reason(routed["ip"]).startswith("GigabitEthernet1/0/1 IP:")
+
+# The message box on Generate is still the gate.
+tab.hostname.insert(0, "inl-sw")
+tab._generate()
+assert told and "not a valid" in told[-1][1], told
+assert marked(tab.gateway)
+assert routed["ip"].winfo_exists() == 0      # Generate rebuilt the row...
+routed = tab.l3_ip_rows[0]
+assert routed["ip"].get() == "1.2.3" and marked(routed["ip"])   # ...flag kept
+
+# A removed row takes its reason with it; so does a rebuilt grid.
+tab._add_l3_static()
+sr = tab.l3_static_rows[-1]
+put(sr["nh"], "gw")
+leave(sr["nh"])
+assert marked(sr["nh"])
+holder = sr["frame"].master
+before = len(holder.pack_slaves())
+tab._del_l3_static(sr["frame"])
+root.update()
+assert len(holder.pack_slaves()) == before - 2
+tab._populate_l3_ip_rows()
+root.update()
+assert len(tab.l3_ip_frame.pack_slaves()) == 2    # one row, one reason
+put(tab.l3_ip_rows[0]["ip"], "1.2.3.4")
+assert len(tab.l3_ip_frame.pack_slaves()) == 1
+assert all(w.winfo_exists() for w in tab._watched)
+
+# A value the app replaces (an opened session) drops its stale marker.
+state = tab.session_state()
+state["switch"]["default_gateway"] = "10.1.1.1"
+tab.apply_session(state)
+root.update()
+assert tab.gateway.get() == "10.1.1.1"
+assert not marked(tab.gateway)
+
+root.destroy()
+print("INLINE_OK")
+"""
+
 
 class TestAppSmoke(unittest.TestCase):
     def test_app_builds_all_tabs(self):
@@ -1242,6 +1411,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"session save/open failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("SESSION_OK", proc.stdout)
+
+    def test_step3_marks_a_bad_management_ip_and_clears_it_when_fixed(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _INLINE],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"inline validation failed\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("INLINE_OK", proc.stdout)
 
 
 if __name__ == "__main__":

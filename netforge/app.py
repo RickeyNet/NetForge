@@ -36,6 +36,7 @@ from netforge.ui.theme import (
     _load_theme,
     _save_theme,
     apply_theme,
+    theme_colors,
 )
 from netforge.ui.theme_editor import _ThemeEditorDialog
 from netforge.ui.win_theme import _apply_icon
@@ -739,7 +740,7 @@ class App:
                  **load_json("theme.json", {}).get("custom_themes", {})}
         if tid not in all_t:
             return
-        C.update(all_t[tid])
+        C.update(theme_colors(all_t[tid]))
         _save_theme(tid)
         self._theme_var.set(tid)
         apply_theme(self.root)

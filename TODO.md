@@ -76,6 +76,7 @@ Feature ideas based on the current app structure and product scope.
 ## Quality Of Life
 
 - [ ] Add inline validation feedback in the UI
+  Partly done: Step 3 of the Generate tab flags a bad IP address, mask, gateway or VLAN ID when focus leaves the field (error border from the theme's `error` colour plus a one-line reason beneath; `GenerateTab._watch_field` in `netforge/tabs/generate.py`). The editor tabs still report only through message boxes.
   Highlight invalid fields directly in the form instead of showing only message boxes after the user clicks save or generate.
 
 - [x] Add a dry-run summary panel

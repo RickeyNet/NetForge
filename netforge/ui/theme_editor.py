@@ -4,7 +4,13 @@ import tkinter as tk
 from tkinter import colorchooser, ttk
 
 from netforge.data.storage import load_json, save_json
-from netforge.ui.theme import C, THEMES, THEME_KEYS, apply_theme
+from netforge.ui.theme import (
+    THEME_KEYS,
+    THEMES,
+    C,
+    apply_theme,
+    theme_colors,
+)
 from netforge.ui.win_theme import _apply_icon
 from netforge.ui.helpers import _ask, _copy_name, _dialog
 
@@ -156,7 +162,7 @@ class _ThemeEditorDialog:
         self.lb.selection_clear(0, "end")
         self.lb.selection_set(idx)
         self.lb.see(idx)
-        t = self._custom[tid]
+        t = theme_colors(self._custom[tid])
         self.name_e.delete(0, "end")
         self.name_e.insert(0, t.get("name", tid))
         for key, var in self._color_vars.items():

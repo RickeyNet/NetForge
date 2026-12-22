@@ -36,7 +36,7 @@ from netforge.ui.l3_grid import (
 )
 from netforge.ui.theme import C
 from netforge.ui.widgets import PanedWindow, ScrollFrame
-from netforge.validate import validate_switch_config
+from netforge.validate import field_errors, validate_switch_config
 
 SESSION_VERSION = 1
 
@@ -99,6 +99,7 @@ class GenerateTab(ttk.Frame):
         self.l3_gen_grids = {}
         self.l3_static_rows = []   # static-route rows in step 3
         self._last_synced_gateway = ""  # tracks auto-fill source for BGP fields
+        self._watched = {}         # step 3 entry -> its inline format check
         self._build()
 
     # ------------------------------------------------------------------ build
@@ -346,6 +347,9 @@ class GenerateTab(ttk.Frame):
         self.mgmt_mask   = _field(form, "Subnet Mask", "255.255.255.0")
         self.gateway     = _field(form, "Default Gateway")
         self.work_order  = _field(form, "Work Order #")
+        self._watch_field(self.mgmt_ip, "ip", "Management IP")
+        self._watch_field(self.mgmt_mask, "mask", "Subnet Mask")
+        self._watch_field(self.gateway, "ip", "Default Gateway")
         # Cache the label widget that sits next to each L3-aware entry so
         # we can rename it when an L3 profile is selected
         self._mgmt_ip_label  = cast(ttk.Label,
@@ -363,6 +367,8 @@ class GenerateTab(ttk.Frame):
                   style="Hint.TLabel").pack(anchor="w", padx=5, pady=(2, 0))
         self.oob_ip   = _field(self.oob_frame, "OOB IP Address")
         self.oob_mask = _field(self.oob_frame, "OOB Subnet Mask")
+        self._watch_field(self.oob_ip, "ip", "OOB IP Address")
+        self._watch_field(self.oob_mask, "mask", "OOB Subnet Mask")
 
         # Per-switch VLAN overrides - shown only when the selected profile
         # has `allow_per_switch_vlans` enabled. The text replaces the
@@ -407,6 +413,7 @@ class GenerateTab(ttk.Frame):
                                      padding=5)
         self.rid_lf.pack(fill="x", padx=5, pady=4)
         self.router_id = _field(self.rid_lf, "Router ID")
+        self._watch_field(self.router_id, "ip", "Router ID")
         ttk.Label(self.rid_lf, style="Hint.TLabel",
                   text="  Leave blank to default to the first loopback IP."
                   ).pack(anchor="w", padx=2, pady=(0, 2))
@@ -547,6 +554,93 @@ class GenerateTab(ttk.Frame):
         # form pane starts wide enough for the L3 grids to fit.
         self._step3_sash_set = False
         self._step3_paned.bind("<Configure>", self._step3_size_sash)
+
+    # -- inline format checks on Step 3's address / mask / VLAN fields --
+    def _watch_field(self, entry, kind, label):
+        """Check *entry* against validate.py's *kind* ('ip', 'mask' or
+        'vlan') each time focus leaves it. A bad value gets an error
+        border and a one-line reason beneath its row; both go as soon as
+        the value is valid or empty. Advisory only - Generate still runs
+        the full check and reports through its message box."""
+        if entry in self._watched:
+            return
+        # Follow the text itself, not key presses, so a paste, the
+        # right-click menu or a value the app fills in (an opened session,
+        # a profile's defaults) clears a stale marker as well.
+        var = tk.StringVar(value=entry.get())
+        entry.configure(textvariable=var)
+        self._watched[entry] = {"kind": kind, "label": label, "msg": None,
+                                "var": var}
+        var.trace_add(
+            "write", lambda *_a, w=entry: self._check_field(w, mark=False))
+        entry.bind("<FocusOut>",
+                   lambda _e, w=entry: self._check_field(w), add="+")
+        entry.bind("<Destroy>",
+                   lambda _e, w=entry: self._unwatch_field(w), add="+")
+
+    def _watch_grid(self, grid):
+        """Watch the IP / Mask / VLAN entries of an L3 grid's rows."""
+        names = {"ip": "IP", "mask": "Mask", "vlan": "VLAN ID"}
+        for row in grid.rows:
+            for field, w in row["fields"].items():
+                if field in names and isinstance(w, ttk.Entry):
+                    self._watch_field(w, field, names[field])
+
+    def _field_error(self, entry):
+        """Why *entry*'s value is bad, or '' when it is valid or empty."""
+        info = self._watched[entry]
+        errors = field_errors([(info["label"], entry.get(), info["kind"])])
+        return errors[0] if errors else ""
+
+    def _check_field(self, entry, mark=True):
+        """Mark or clear *entry*. With *mark* off (the text changed) a
+        bad value is not newly flagged; an existing marker is only
+        updated or cleared."""
+        info = self._watched.get(entry)
+        if info is None:
+            return
+        try:
+            error = self._field_error(entry)
+            if not error:
+                self._clear_field_mark(entry)
+            elif mark or info["msg"] is not None:
+                self._set_field_mark(entry, error)
+        except tk.TclError:
+            pass    # the row was removed while the event was on its way
+
+    def _field_marked(self, entry):
+        info = self._watched.get(entry)
+        return bool(info and info["msg"] is not None)
+
+    def _set_field_mark(self, entry, error):
+        info = self._watched[entry]
+        entry.configure(style="Invalid.TEntry")
+        if info["msg"] is None:
+            # Beneath the field's row. The row is a frame packed in its
+            # parent, so the line goes right after it in the same parent.
+            row = entry.master
+            msg = ttk.Label(row.master, style="Error.TLabel", anchor="w")
+            if row.winfo_manager() == "pack":
+                msg.pack(after=row, fill="x", padx=6)
+            info["msg"] = msg
+        info["msg"].configure(text=error)
+
+    def _clear_field_mark(self, entry):
+        info = self._watched[entry]
+        if info["msg"] is None:
+            return
+        info["msg"].destroy()
+        info["msg"] = None
+        entry.configure(style="TEntry")
+
+    def _unwatch_field(self, entry):
+        """*entry* was destroyed (its row was rebuilt or removed)."""
+        info = self._watched.pop(entry, None)
+        if info and info["msg"] is not None:
+            try:
+                info["msg"].destroy()
+            except tk.TclError:
+                pass
 
     def _step3_size_sash(self, event):
         if self._step3_sash_set:
@@ -809,6 +903,10 @@ class GenerateTab(ttk.Frame):
         mgmt_ip_row = cast(tk.Widget, self.mgmt_ip.master)
         mgmt_mask_row = cast(tk.Widget, self.mgmt_mask.master)
         if layer3:
+            # A reason line sits beside its row, not inside it, so it
+            # would be left behind on screen when the row is hidden.
+            self._clear_field_mark(self.mgmt_ip)
+            self._clear_field_mark(self.mgmt_mask)
             mgmt_ip_row.pack_forget()
             mgmt_mask_row.pack_forget()
         else:
@@ -858,6 +956,7 @@ class GenerateTab(ttk.Frame):
                     sec.get("entries") or [],
                     editable_key=(allow_sw_vlans and kind == "mgmt_svi"),
                 )
+                self._watch_grid(grid)
             else:
                 grid.clear()
 
@@ -925,6 +1024,9 @@ class GenerateTab(ttk.Frame):
         hasn't typed one for that interface yet."""
         existing = {r["iface_name"]: (r["ip"].get(), r["mask"].get())
                     for r in self.l3_ip_rows}
+        # Rows are rebuilt on every Generate; a flagged value keeps its flag.
+        flagged = {(r["iface_name"], k) for r in self.l3_ip_rows
+                   for k in ("ip", "mask") if self._field_marked(r[k])}
         self._clear_l3_ip_rows()
         pn = self.profile_cb.get()
         profile = self.app.profiles.get(pn, {}) or {}
@@ -949,6 +1051,8 @@ class GenerateTab(ttk.Frame):
             mask = ttk.Entry(row); mask.grid(row=0, column=2, sticky="ew", padx=1)
             _attach_context_menu(ip)
             _attach_context_menu(mask)
+            self._watch_field(ip, "ip", f"{iface} IP")
+            self._watch_field(mask, "mask", f"{iface} mask")
             if iface in existing:
                 ip.insert(0, existing[iface][0])
                 mask.insert(0, existing[iface][1])
@@ -964,6 +1068,10 @@ class GenerateTab(ttk.Frame):
                 default_mask = (rm_entries[0].get("mask") or "").strip()
             if not mask.get() and default_mask:
                 mask.insert(0, default_mask)
+            if (iface, "ip") in flagged:
+                self._check_field(ip)
+            if (iface, "mask") in flagged:
+                self._check_field(mask)
             self.l3_ip_rows.append({"frame": row, "iface_name": iface,
                                     "ip": ip, "mask": mask})
 
@@ -1024,6 +1132,7 @@ class GenerateTab(ttk.Frame):
                 vlan_w.grid(row=0, column=0, sticky="ew", padx=1)
                 vlan_w.insert(0, saved.get("vlan") or vlan)
                 _attach_context_menu(vlan_w)
+                self._watch_field(vlan_w, "vlan", "VLAN")
             else:
                 vlan_w = vlan
                 ttk.Label(row, text=f"Vlan{vlan}", anchor="w").grid(
@@ -1036,6 +1145,8 @@ class GenerateTab(ttk.Frame):
             mask = ttk.Entry(row); mask.grid(row=0, column=3, sticky="ew", padx=1)
             _attach_context_menu(ip)
             _attach_context_menu(mask)
+            self._watch_field(ip, "ip", f"Vlan{vlan} IP")
+            self._watch_field(mask, "mask", f"Vlan{vlan} mask")
             if saved:
                 ip.insert(0, saved.get("ip", ""))
                 mask.insert(0, saved.get("mask", ""))
@@ -1070,6 +1181,9 @@ class GenerateTab(ttk.Frame):
         ttk.Button(row, text="X", width=3, style="Del.TButton",
                    command=lambda: self._del_l3_static(row)
                    ).grid(row=0, column=4, padx=(6, 1))
+        self._watch_field(prefix, "ip", "Prefix")
+        self._watch_field(mask, "mask", "Mask")
+        self._watch_field(nh, "ip", "Next Hop")
         if data:
             prefix.insert(0, data.get("prefix", ""))
             mask.insert(0, data.get("mask", ""))
@@ -1207,6 +1321,9 @@ class GenerateTab(ttk.Frame):
         user_network = _field(f, "User Network (advertised)")
         user_mask    = _field(f, "User Network Mask", "255.255.255.0")
         circuit_id   = _field(f, "Circuit ID")
+        self._watch_field(isp_gateway, "ip", "ISP Gateway")
+        self._watch_field(user_network, "ip", "User Network")
+        self._watch_field(user_mask, "mask", "User Network Mask")
 
         peers_lf = ttk.LabelFrame(f, text="Peers", padding=5)
         peers_lf.pack(fill="x", padx=2, pady=(4, 0))
@@ -1276,6 +1393,7 @@ class GenerateTab(ttk.Frame):
         ip_e  = ttk.Entry(row); ip_e.grid( row=0, column=2, sticky="ew", padx=1)
         pwd_e = ttk.Entry(row); pwd_e.grid(row=0, column=3, sticky="ew", padx=1)
         _attach_context_menu(ip_e); _attach_context_menu(pwd_e)
+        self._watch_field(ip_e, "ip", "Peer IP")
         if prev:
             ip_e.insert(0, prev.get("ip", ""))
             pwd_e.insert(0, prev.get("password", ""))
