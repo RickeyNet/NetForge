@@ -14,6 +14,8 @@ import csv
 import io
 import os
 import re
+import stat
+import time
 
 from netforge.data.base_settings import resolve_base
 from netforge.render import render_config
@@ -323,6 +325,44 @@ def _write_new(path, text):
             pass
 
 
+# A write takes a moment, so a temporary file this old was left behind by
+# a run that was killed; anything younger may belong to a run in progress
+# (another NetForge window writing to the same folder).
+_STALE_TMP_SECONDS = 600
+_TMP_NAME = re.compile(r"^\..+\.\d+\.tmp$")
+
+
+def _remove_stale_tmp(folder, now=None):
+    """Delete temporary files an interrupted run left in ``folder``.
+
+    Only plain files named the way :func:`_write_new` names its own
+    ('.<name>.<pid>.tmp') and untouched for ten minutes go; a folder that
+    is missing or unreadable, or a file that will not delete, is ignored.
+    Returns the paths removed.
+    """
+    removed = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return removed
+    now = time.time() if now is None else now
+    for name in names:
+        if not _TMP_NAME.match(name):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if now - st.st_mtime < _STALE_TMP_SECONDS:
+                continue
+            os.remove(path)
+            removed.append(path)
+        except OSError:
+            pass
+    return removed
+
+
 def generate_batch(rows, folder, models, profiles, roles, base_root,
                    template=None, extension=".txt"):
     """Render every good row from the parser and write one file each.
@@ -335,6 +375,7 @@ def generate_batch(rows, folder, models, profiles, roles, base_root,
     is None, by the base set's ``filename_template``.
 
     Nothing is ever overwritten, and one bad row never stops the rest.
+    Temporary files a killed earlier run left in ``folder`` are removed.
     Returns one outcome dict per row, in order:
 
     - ``row`` / ``hostname``: from the parsed row
@@ -347,6 +388,7 @@ def generate_batch(rows, folder, models, profiles, roles, base_root,
       written
     """
     outcomes = []
+    _remove_stale_tmp(folder)
     for r in rows or []:
         out = {"row": r.get("row"), "hostname": r.get("hostname", ""),
                "status": "failed", "path": None, "problems": [],

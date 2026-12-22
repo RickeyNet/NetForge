@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -450,6 +451,78 @@ class TestGenerateBatch(unittest.TestCase):
         self.assertEqual([o["status"] for o in out], ["failed", "written"])
         self.assertIn("denied", out[0]["problems"][0])
         self.assertEqual(self.files(), ["sw-02.txt"])
+
+    def _leftover(self, name, age):
+        os.makedirs(self.folder, exist_ok=True)
+        path = os.path.join(self.folder, name)
+        with open(path, "w") as f:
+            f.write("half a conf")
+        then = time.time() - age
+        os.utime(path, (then, then))
+        return path
+
+    def test_killed_write_leaves_a_tmp_file_the_next_run_removes(self):
+        # A run killed mid-write never reaches its own clean-up.
+        def killed(src, dst):
+            raise KeyboardInterrupt
+
+        with mock.patch.object(batch.os, "link", killed), \
+                mock.patch.object(batch.os, "remove",
+                                  side_effect=OSError("killed")), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run_batch(B_HEADER + _row("sw-01"))
+        left = self.files()
+        self.assertEqual(left, [f".sw-01.txt.{os.getpid()}.tmp"])
+        old = time.time() - 3600
+        os.utime(os.path.join(self.folder, left[0]), (old, old))
+
+        out = self.run_batch(B_HEADER + _row("sw-01"))
+        self.assertEqual([o["status"] for o in out], ["written"], out)
+        self.assertEqual(self.files(), ["sw-01.txt"])
+        self.assertIn("hostname sw-01", self.read("sw-01.txt"))
+
+    def test_stale_tmp_files_of_other_runs_are_removed(self):
+        self._leftover(".sw-09.txt.4242.tmp", 3600)
+        self._leftover(".other name.cfg.7.tmp", 601)
+        out = self.run_batch(B_HEADER + _row("sw-01"))
+        self.assertEqual([o["status"] for o in out], ["written"], out)
+        self.assertEqual(self.files(), ["sw-01.txt"])
+
+    def test_stale_tmp_files_go_even_when_no_row_is_written(self):
+        self._leftover(".sw-09.txt.4242.tmp", 3600)
+        out = self.run_batch(B_HEADER + _row("sw-02", model="C9999"))
+        self.assertEqual([o["status"] for o in out], ["failed"])
+        self.assertEqual(self.files(), [])
+
+    def test_recent_tmp_file_of_a_run_in_progress_is_kept(self):
+        self._leftover(".sw-09.txt.4242.tmp", 5)
+        self.run_batch(B_HEADER + _row("sw-01"))
+        self.assertEqual(self.files(), [".sw-09.txt.4242.tmp", "sw-01.txt"])
+
+    def test_only_our_own_tmp_names_are_removed(self):
+        keep = ["notes.tmp", ".hidden", "sw-09.txt.4242.tmp",
+                ".sw-09.txt.abc.tmp", ".sw-09.txt.4242.tmp.bak", "old.txt"]
+        for name in keep:
+            self._leftover(name, 3600)
+        os.makedirs(os.path.join(self.folder, ".dir.1.tmp"))
+        self.run_batch(B_HEADER + _row("sw-01"))
+        self.assertEqual(self.files(),
+                         sorted(keep + [".dir.1.tmp", "sw-01.txt"]))
+
+    def test_tmp_file_that_cannot_be_removed_does_not_stop_the_run(self):
+        path = self._leftover(".sw-09.txt.4242.tmp", 3600)
+        real = os.remove
+
+        def stuck(p):
+            if p == path:
+                raise PermissionError("in use")
+            return real(p)
+
+        with mock.patch.object(batch.os, "remove", stuck):
+            out = self.run_batch(B_HEADER + _row("sw-01"))
+        self.assertEqual([o["status"] for o in out], ["written"], out)
+        self.assertEqual(batch._remove_stale_tmp(
+            os.path.join(self.folder, "missing")), [])
 
     def test_existing_file_is_skipped_not_overwritten(self):
         os.makedirs(self.folder)
