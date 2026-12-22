@@ -108,6 +108,40 @@ class TestGoodFile(unittest.TestCase):
         self.assertEqual(results[0]["problems"], [])
         self.assertEqual(results[0]["sw"]["hostname"], "sw-01")
 
+    def test_comma_inside_a_quoted_header_does_not_pick_the_delimiter(self):
+        for d in (";", "\t"):
+            with self.subTest(delimiter=d):
+                r = parse(d.join(["Hostname", "Model", "Profile",
+                                  '"Notes, misc"']) + "\n"
+                          + d.join(["sw-01", "C9300-48P", "Site A", "x"])
+                          + "\n")[0]
+                # Only the odd column is unknown; the rest are read.
+                self.assertEqual(r["problems"],
+                                 ["Unknown column 'Notes, misc'"])
+                self.assertEqual(r["hostname"], "sw-01")
+
+    def test_unquoted_comma_in_a_semicolon_header(self):
+        r = parse("Hostname;Model;Profile;Notes, misc\n"
+                  "sw-01;C9300-48P;Site A;x\n")[0]
+        self.assertEqual(r["problems"], ["Unknown column 'Notes, misc'"])
+
+    def test_comma_in_a_semicolon_file_value(self):
+        r = parse("Hostname;Model;Profile;Work Order\n"
+                  "sw-01;C9300-48P;Site A;WO-7, urgent\n")[0]
+        self.assertEqual(r["problems"], [])
+        self.assertEqual(r["sw"]["work_order"], "WO-7, urgent")
+
+    def test_semicolons_inside_a_quoted_header_of_a_comma_file(self):
+        r = parse('Hostname,Model,Profile,"a;b;c;d;e"\n'
+                  "sw-01,C9300-48P,Site A,x\n")[0]
+        self.assertEqual(r["problems"], ["Unknown column 'a;b;c;d;e'"])
+
+    def test_delimiter_choice(self):
+        self.assertEqual(batch._delimiter("Hostname"), ",")
+        self.assertEqual(batch._delimiter("a,b;c"), ",")
+        self.assertEqual(batch._delimiter("a\tb\tc"), "\t")
+        self.assertEqual(batch._delimiter('a;"b,c,d";e'), ";")
+
 
 class TestProblems(unittest.TestCase):
     def assertProblem(self, result, fragment):

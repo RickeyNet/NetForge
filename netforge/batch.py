@@ -60,10 +60,17 @@ def _norm_header(text):
 
 def _delimiter(header_line):
     """Comma unless the header clearly uses ';' or tab (regional exports)."""
-    for d in (",", ";", "\t"):
-        if d in header_line:
-            return d
-    return ","
+    # Count each candidate outside double quotes, so a quoted column name
+    # such as "Model, type" doesn't vote. Most separators wins; a tie
+    # (or none at all) goes to the earlier candidate, comma first.
+    counts = dict.fromkeys((",", ";", "\t"), 0)
+    quoted = False
+    for ch in header_line:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted and ch in counts:
+            counts[ch] += 1
+    return max(counts, key=counts.get)
 
 
 def _decode(data):
