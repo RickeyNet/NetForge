@@ -31,6 +31,10 @@ jobs:
       # [tool.bandit] skips and inline # nosec in the source.
       - name: Security scan (bandit)
         run: bandit -r netforge -c pyproject.toml
+      # Fail when a pinned runtime dependency has a known vulnerability;
+      # the fix is to raise its range in requirements.in and regenerate.
+      - name: Dependency audit (pip-audit)
+        run: pip-audit -r requirements.txt
 
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python-version }})

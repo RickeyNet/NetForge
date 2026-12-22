@@ -1,7 +1,10 @@
 # Development, test and build tools, as loose ranges. requirements-dev.txt is
 # generated from this file with exact pins - edit here, then regenerate
 # (after requirements.txt, which constrains the shared packages):
-#   pip-compile --upgrade --strip-extras --allow-unsafe requirements-dev.in
+#   pip-compile --upgrade --strip-extras --unsafe-package pip requirements-dev.in
+# (--unsafe-package pip pins setuptools but leaves pip itself unpinned: a pip
+# pin makes a plain "pip install -r" fail on Windows, where pip cannot replace
+# itself.)
 # Install alongside the runtime deps:
 #   pip install -r requirements.txt -r requirements-dev.txt
 -c requirements.txt
@@ -11,6 +14,7 @@ bandit[toml]
 pyright
 pyinstaller
 pyyaml
+pip-audit
 
 # Windows-only packages the tools above pull in. pip-compile resolves for the
 # machine it runs on (Windows) and would pin them for every platform, so they
