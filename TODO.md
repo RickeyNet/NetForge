@@ -38,7 +38,7 @@ Feature ideas based on the current app structure and product scope.
 - [ ] Add partial import/export
   Export or import a single model, role, or profile instead of only moving the full settings bundle.
 
-- [ ] Add a config diff view
+- [x] Add a config diff view
   Compare the newly generated config against a previously saved config or the current preview so engineers can see exactly what changed.
 
 - [x] Default "write memory" to unchecked on console push

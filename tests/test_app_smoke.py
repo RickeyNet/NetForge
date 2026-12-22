@@ -437,6 +437,108 @@ print("FILTER_OK")
 """
 
 
+# Presses "Compare with file..." on the Generate tab's preview step: with
+# no preview, with a file that differs, with one that only differs in line
+# endings and trailing spaces, with the file picker cancelled and with a
+# file that can't be read. The file picker and pop-ups are replaced so
+# nothing waits for a click, and the files live in a temp folder.
+_COMPARE = r"""
+import os
+import sys
+import tempfile
+import tkinter as tk
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+import netforge.tabs.generate as gmod
+from netforge.app import App
+from netforge.ui.theme import C
+
+told, picked = [], [""]
+gmod._dialog = lambda title, msg, kind="info": told.append((title, kind))
+gmod.filedialog.askopenfilename = lambda **kw: picked[0]
+
+app = App(root)
+tab = app.gen_tab
+
+def buttons(w):
+    out = []
+    for c in w.winfo_children():
+        if c.winfo_class() == "TButton":
+            out.append(c)
+        out.extend(buttons(c))
+    return out
+btn = [b for b in buttons(tab.step_frames[2])
+       if b.cget("text") == "Compare with file..."]
+assert len(btn) == 1, btn
+
+# Nothing generated yet: a message, no dialog.
+picked[0] = "should-not-be-opened.txt"
+btn[0].invoke()
+assert told == [("Empty", "info")], told
+assert tab._diff_dialog is None
+
+tab.preview.configure(state="normal")
+tab.preview.insert("1.0", "hostname sw-01\nvlan 10\n name USERS\nend\n")
+tab.preview.configure(state="disabled")
+
+tmp = tempfile.TemporaryDirectory()
+def write(name, data):
+    path = os.path.join(tmp.name, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+# A different file: the diff, coloured from the theme, read-only.
+picked[0] = write("old.txt", b"hostname sw-01\r\nvlan 10\r\n name STAFF\r\nend\r\n")
+btn[0].invoke()
+dlg = tab._diff_dialog
+assert dlg is not None and dlg.dlg.winfo_exists()
+text = dlg.text
+body = text.get("1.0", "end")
+assert "- name STAFF" in body and "+ name USERS" in body, body
+assert "--- old.txt" in body and "+++ current preview" in body, body
+assert str(text.cget("state")) == "disabled"
+def tagged(tag):
+    r = text.tag_ranges(tag)
+    return [text.get(r[i], r[i + 1]) for i in range(0, len(r), 2)]
+assert tagged("added") == ["+ name USERS\n"], tagged("added")
+assert tagged("removed") == ["- name STAFF\n"], tagged("removed")
+assert text.tag_cget("added", "foreground") == C["green"]
+assert text.tag_cget("removed", "foreground") == C["red"]
+assert "1 added, 1 removed" in dlg.summary.cget("text")
+dlg.dlg.destroy()
+
+# Same config with CRLF endings and trailing spaces: no differences.
+picked[0] = write("same.txt", b"hostname sw-01  \r\nvlan 10\r\n name USERS\t\r\nend\r\n\r\n")
+btn[0].invoke()
+dlg = tab._diff_dialog
+assert dlg.diff == []
+assert "No differences." in dlg.summary.cget("text")
+assert dlg.text.get("1.0", "end").strip() == "No differences."
+assert str(dlg.text.cget("state")) == "disabled"
+dlg.dlg.destroy()
+
+# Picker cancelled, then a file that isn't there: no new dialog.
+tab._diff_dialog = None
+picked[0] = ""
+btn[0].invoke()
+assert tab._diff_dialog is None and len(told) == 1, told
+picked[0] = os.path.join(tmp.name, "gone.txt")
+btn[0].invoke()
+assert tab._diff_dialog is None
+assert told[-1] == ("Compare with File", "error"), told
+
+# The preview itself is untouched.
+assert tab.preview.get("1.0", "end").strip().endswith("end")
+
+root.destroy()
+tmp.cleanup()
+print("COMPARE_OK")
+"""
+
 
 class TestAppSmoke(unittest.TestCase):
     def test_app_builds_all_tabs(self):
@@ -486,6 +588,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"search filter failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("FILTER_OK", proc.stdout)
+
+    def test_compare_with_file_opens_the_diff_dialog(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _COMPARE],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"compare dialog failed\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("COMPARE_OK", proc.stdout)
 
 
 if __name__ == "__main__":

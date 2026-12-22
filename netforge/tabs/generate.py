@@ -1,5 +1,6 @@
 """Generate Config wizard tab."""
 
+import os
 import re
 
 import tkinter as tk
@@ -10,7 +11,9 @@ from netforge.data.base_settings import resolve_base
 from netforge.data.iface import expand_port_groups_for_stack, expand_range_iface
 from netforge.render import _normalize_l3_sections, _vlan_id_remap, render_config_sections
 from netforge.render.l3 import _find_routed_mgmt_entry, _profile_has_ospf
+from netforge.diff import diff_configs
 from netforge.serial_push import _SerialPushDialog
+from netforge.ui.diff_dialog import _DiffDialog
 from netforge.ui.filename_template import apply_filename_template
 from netforge.ui.helpers import (
     _ask,
@@ -34,6 +37,17 @@ from netforge.ui.theme import C
 from netforge.ui.widgets import PanedWindow, ScrollFrame
 from netforge.validate import validate_switch_config
 
+def _read_config_file(path):
+    """Text of a saved config. Tolerates a byte-order mark and files that
+    aren't UTF-8 (an old capture saved by another tool)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 class GenerateTab(ttk.Frame):
     """Three-step wizard: Model & Site -> Port Assignments -> Switch Details."""
 
@@ -52,6 +66,7 @@ class GenerateTab(ttk.Frame):
         self.pa_rows = []          # port-assignment rows in step 2
         self._sections = {}        # populated after each generate
         self._save_path = None     # file the current config was last saved to
+        self._diff_dialog = None   # the last "Compare with file..." dialog
         self.l3_ip_rows = []       # routed-interface IP rows in step 3
         self.l3_gen_grids = {}
         self.l3_static_rows = []   # static-route rows in step 3
@@ -237,6 +252,8 @@ class GenerateTab(ttk.Frame):
                    command=self._save).pack(side="left", padx=4)
         ttk.Button(nav, text="Push to Switch...",
                    command=self._push).pack(side="left", padx=4)
+        ttk.Button(nav, text="Compare with file...",
+                   command=self._compare).pack(side="left", padx=4)
 
         paned = PanedWindow(frame, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=5, pady=5)
@@ -1472,6 +1489,31 @@ class GenerateTab(ttk.Frame):
         _SerialPushDialog(self.winfo_toplevel(), txt,
                           hostname=self.hostname.get().strip(),
                           save_path=self._save_path)
+
+    def _compare(self):
+        """Ask for a saved config and show how the preview differs from it."""
+        txt = self.preview.get("1.0", "end").strip()
+        if not txt:
+            _dialog("Empty", "Generate a config first.")
+            return None
+        opts = {}
+        if self._save_path:
+            opts["initialdir"] = os.path.dirname(self._save_path)
+        path = filedialog.askopenfilename(
+            title="Compare with file",
+            filetypes=[("Text", "*.txt"), ("All", "*.*")], **opts)
+        if not path:
+            return None
+        try:
+            saved = _read_config_file(path)
+        except OSError as exc:
+            _dialog("Compare with File",
+                    f"Could not read the file:\n{path}\n\n{exc}", "error")
+            return None
+        diff = diff_configs(saved, txt, old_name=os.path.basename(path),
+                            new_name="current preview")
+        self._diff_dialog = _DiffDialog(self.winfo_toplevel(), diff, path)
+        return self._diff_dialog
 
     def _copy_section(self, name):
         text = self._sections.get(name, "").strip()
