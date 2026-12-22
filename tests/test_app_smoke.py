@@ -286,6 +286,122 @@ print("SNAPSHOTS_OK")
 """
 
 
+# Filters the Switch Models and Interface Roles lists with their search
+# boxes, then edits, renames, duplicates and deletes the one item left
+# showing and checks the right entry changed. Runs on a temp data folder.
+_FILTER = r"""
+import os
+import sys
+import tempfile
+import tkinter as tk
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+tmp = tempfile.TemporaryDirectory()
+from netforge.data import storage
+storage.DATA_DIR = os.path.join(tmp.name, "data")
+import netforge.app as appmod
+import netforge.tabs.models as mmod
+import netforge.tabs.roles as rmod
+for mod in (mmod, rmod):
+    mod._dialog = lambda *a, **k: None
+    mod._ask = lambda *a, **k: True
+
+app = appmod.App(root)
+
+def press_escape(box):
+    # Call the Escape binding directly: a withdrawn window can't take
+    # keyboard focus, and the test must not grab the desktop's.
+    import re
+    cmd = re.search(r"\[(\S+)", box.entry.bind("<Escape>")).group(1)
+    assert box.entry.tk.call(cmd) == "break"
+
+def check(tab, store, fname, edit, changed):
+    store.clear()
+    for n in ("Alpha-One", "Beta-Two", "beta-Three", "Gamma"):
+        store[n] = {}
+    tab._refresh()
+    lb, box = tab.lb, tab.search
+    assert lb.names() == ["Alpha-One", "Beta-Two", "beta-Three", "Gamma"]
+
+    # case-insensitive substring
+    box.set("BETA")
+    assert lb.names() == ["Beta-Two", "beta-Three"], lb.names()
+    box.set("  ta-th ")
+    assert lb.names() == ["beta-Three"], lb.names()
+
+    # select + save: the one remaining row is data index 2, list index 0
+    lb._click(lb.names()[0])
+    assert tab.name_e.get() == "beta-Three"
+    edit(tab)
+    tab._save()
+    assert changed(store["beta-Three"]), store
+    for other in ("Alpha-One", "Beta-Two", "Gamma"):
+        assert store[other] == {}, (other, store)
+    assert changed(storage.load_json(fname, {})["beta-Three"])
+    assert lb.names() == ["beta-Three"] and lb.get_selected() == "beta-Three"
+
+    # narrowing the search until the open item is hidden must not make
+    # Save act on another item or leave a stale copy behind
+    box.set("gam")
+    assert lb.names() == ["Gamma"] and lb.get_selected() is None
+    tab.name_e.delete(0, "end"); tab.name_e.insert(0, "Delta")
+    tab._save()
+    assert "beta-Three" not in store and changed(store["Delta"]), store
+    assert store["Gamma"] == {} and len(store) == 4
+    # the renamed item no longer matched, so the search was dropped
+    assert box.query() == "" and lb.get_selected() == "Delta"
+
+    # duplicate under a filter copies the shown item
+    box.set("alpha")
+    lb._click("Alpha-One")
+    tab._duplicate()
+    copies = [n for n in store if n != "Alpha-One" and "Alpha-One" in n]
+    assert len(copies) == 1 and len(store) == 5, store
+    assert lb.get_selected() == copies[0]
+
+    # checks survive typing for rows still shown, and are dropped for
+    # rows filtered out, so Delete never removes something out of sight
+    box.set("")
+    tab._new()
+    lb.select_all()
+    assert len(lb.get_checked()) == 5
+    box.set("gamma")
+    assert lb.get_checked() == ["Gamma"]
+    tab._delete()
+    assert "Gamma" not in store and len(store) == 4, store
+    assert "Gamma" not in storage.load_json(fname, {})
+
+    # delete by selection under a filter
+    box.set("two")
+    lb._click(lb.names()[0])
+    tab._delete()
+    assert sorted(store) == sorted(["Alpha-One", copies[0], "Delta"]), store
+
+    # Escape clears the search and the whole list comes back
+    box.set("zzz")
+    assert lb.names() == []
+    press_escape(box)
+    assert box.var.get() == "" and len(lb.names()) == 3, lb.names()
+
+def edit_model(tab):
+    tab.provision_e.delete(0, "end"); tab.provision_e.insert(0, "c9300-24s")
+def edit_role(tab):
+    tab.cmds.delete("1.0", "end"); tab.cmds.insert("1.0", "switchport mode access")
+
+check(app.models_tab, app.models, "models.json", edit_model,
+      lambda m: m.get("provision") == "c9300-24s")
+check(app.roles_tab, app.roles, "roles.json", edit_role,
+      lambda r: r.get("commands") == "switchport mode access")
+
+root.destroy()
+tmp.cleanup()
+print("FILTER_OK")
+"""
+
+
 
 class TestAppSmoke(unittest.TestCase):
     def test_app_builds_all_tabs(self):
@@ -323,6 +439,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"snapshots dialog failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("SNAPSHOTS_OK", proc.stdout)
+
+    def test_search_filters_models_and_roles_and_edits_the_right_item(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _FILTER],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"search filter failed\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("FILTER_OK", proc.stdout)
 
 
 if __name__ == "__main__":
