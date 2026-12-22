@@ -32,6 +32,7 @@ Feature ideas based on the current app structure and product scope.
 
 - [x] Add clone/duplicate actions for models, roles, and profiles
   Most edits will be variants of an existing object. A duplicate action would be faster and safer than creating each item from scratch.
+  Done: a "Duplicate" button (`_duplicate`) on the Switch Models, Interface Roles, Site Profiles and Base Settings tabs in `netforge/tabs/`; copies are named by `_copy_name` in `netforge/ui/helpers.py`. `tests/test_app_smoke.py` exercises it on the editor tabs.
 
 - [x] Add search and filtering in the editor tabs
   Search boxes for models, roles, and profiles would keep the UI usable once teams build a larger library of templates.
@@ -45,15 +46,18 @@ Feature ideas based on the current app structure and product scope.
 
 - [x] Default "write memory" to unchecked on console push
   Leave the "Run 'write memory' when finished" box off by default so the running-config can be verified before it is deliberately saved to startup-config.
+  Done: the checkbox starts unticked (`save_var` in `_SerialPushDialog`, `netforge/serial_push.py`).
 
 - [x] Add a push error summary for switch and FTD pushes
   Track config lines/commands the device rejected or that failed to apply during the console push (switch) and the FTD console push, then show a consolidated error summary at the end instead of leaving failures buried in the transcript. (Switch attributes each '%' error to its line number; FTD console scans for ERROR:/Invalid markers. FDM API push already surfaces errors as exceptions.)
 
 - [x] Add output naming templates
   Support file naming patterns like `{{ hostname }}_{{ profile }}` when saving generated configs or batch output.
+  Done: `apply_filename_template` in `netforge/ui/filename_template.py` (tested in `tests/test_filename_template.py`) fills `{{ hostname }}`, `{{ model }}`, `{{ profile }}`, `{{ work_order }}` and `{{ date }}`. The pattern is the "Filename Template" field on the Base Settings tab (`netforge/tabs/base.py`), used by Save in `netforge/tabs/generate.py` and by batch output in `netforge/batch.py`.
 
 - [x] Add quick-copy actions for sections
   Copy only the management VLAN block, only interface configs, or only the base/global sections instead of always copying the full config.
+  Done: a "Copy section:" row of buttons above the config preview on the Generate tab (`GenerateTab._copy_section` in `netforge/tabs/generate.py`), fed by `render_config_sections` in `netforge/render/render.py`.
 
 ## Data Model Enhancements
 
@@ -84,12 +88,15 @@ Feature ideas based on the current app structure and product scope.
 
 - [x] Add recent files and recent profiles
   Keep a short history of recently opened settings ZIPs, recently used profiles, and recently generated configs.
+  Done: File > "Recent Profiles", "Recent Settings ZIPs" and "Recent Configs" in `netforge/app.py` (`_push_recent`, `_rebuild_recent_menus`), newest 10 of each, kept in `recent.json` in the data folder.
 
 - [x] Add keyboard shortcuts
   Shortcuts for generate, copy, save, next/back step, and quick navigation between tabs would speed up daily use.
+  Done: `App._install_shortcuts` in `netforge/app.py`: Ctrl+1 to Ctrl+7 for the tabs, Ctrl+S save, Ctrl+G generate, Ctrl+Shift+C copy, Ctrl+Right/Left for the wizard steps, and F1 for the list (`_SHORTCUTS`).
 
 - [x] Add dark/light theme polish and custom themes
   A simple theme editor or JSON-driven theme import would let teams standardize the UI without changing code.
+  Done: built-in themes in `netforge/ui/theme.py` (`THEMES`, tested in `tests/test_theme.py`) and Theme > "Edit Custom Themes…", which opens `_ThemeEditorDialog` (`netforge/ui/theme_editor.py`); custom themes are kept in `theme.json` in the data folder. There is no separate theme-file import.
 
 ## Longer-Term Ideas
 
@@ -101,6 +108,7 @@ Feature ideas based on the current app structure and product scope.
 
 - [x] Add template packs and starter libraries
   Ship optional starter bundles for common campus, branch, and private VLAN use cases so first-time users can get productive faster.
+  Done: two Cisco baselines, `template_packs/cisco_l2_baseline/` and `template_packs/cisco_l3_baseline/` (each a set of models, roles, profiles and base-settings JSON files), described in `template_packs/README.md`. File > "Import Settings..." reads only a ZIP, so a pack folder's four files are zipped first (the `.zip` files the README names are not kept in the repo).
 
 - [ ] Add printable/exportable documentation for a profile
   Generate a human-readable profile summary showing VLANs, variables, interface roles, and custom sections for change review or peer approval.
