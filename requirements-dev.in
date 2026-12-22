@@ -1,0 +1,20 @@
+# Development, test and build tools, as loose ranges. requirements-dev.txt is
+# generated from this file with exact pins - edit here, then regenerate
+# (after requirements.txt, which constrains the shared packages):
+#   pip-compile --upgrade --strip-extras --allow-unsafe requirements-dev.in
+# Install alongside the runtime deps:
+#   pip install -r requirements.txt -r requirements-dev.txt
+-c requirements.txt
+pytest
+ruff
+bandit[toml]
+pyright
+pyinstaller
+pyyaml
+
+# Windows-only packages the tools above pull in. pip-compile resolves for the
+# machine it runs on (Windows) and would pin them for every platform, so they
+# are named here to keep their environment markers. Linux needs nothing extra.
+colorama; sys_platform == "win32"
+pefile; sys_platform == "win32"
+pywin32-ctypes; sys_platform == "win32"

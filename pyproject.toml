@@ -3,6 +3,9 @@ line-length = 120
 target-version = "py313"
 
 [tool.ruff.lint]
+# The rule set is named here so a newer ruff, whose own defaults enable far
+# more rules, keeps checking exactly what this project has always gated on.
+select = ["E4", "E7", "E9", "F"]
 # NetForge uses semicolon-separated tkinter one-liners throughout.
 ignore = ["E702"]
 
