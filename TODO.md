@@ -78,7 +78,7 @@ Feature ideas based on the current app structure and product scope.
 - [ ] Add inline validation feedback in the UI
   Highlight invalid fields directly in the form instead of showing only message boxes after the user clicks save or generate.
 
-- [ ] Add a dry-run summary panel
+- [x] Add a dry-run summary panel
   Show a short summary before render: selected model, stack size, number of assigned ports, management VLAN, unresolved variables, and disabled-port coverage.
 
 - [x] Add recent files and recent profiles

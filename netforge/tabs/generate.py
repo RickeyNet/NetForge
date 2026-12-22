@@ -13,6 +13,7 @@ from netforge.render import _normalize_l3_sections, _vlan_id_remap, render_confi
 from netforge.render.l3 import _find_routed_mgmt_entry, _profile_has_ospf
 from netforge.diff import diff_configs
 from netforge.serial_push import _SerialPushDialog
+from netforge.summary import dry_run_summary, format_summary
 from netforge.ui.diff_dialog import _DiffDialog
 from netforge.ui.filename_template import apply_filename_template
 from netforge.ui.helpers import (
@@ -157,6 +158,8 @@ class GenerateTab(ttk.Frame):
         self.current_step = n
         self.step_frames[n].pack(fill="both", expand=True)
         self._update_indicator()
+        if n == 2:
+            self._refresh_summary()
 
     # ============================================================ Step 1
     def _build_step1(self):
@@ -281,6 +284,20 @@ class GenerateTab(ttk.Frame):
                    command=self._push).pack(side="left", padx=4)
         ttk.Button(nav, text="Compare with file...",
                    command=self._compare).pack(side="left", padx=4)
+
+        # Dry-run summary - packed bottom after the nav row, so it sits
+        # directly above the Generate button and never scrolls away.
+        summary_lf = ttk.LabelFrame(frame, text="Before You Generate",
+                                    padding=5)
+        summary_lf.pack(side="bottom", fill="x", padx=10, pady=(4, 0))
+        self.summary_var = tk.StringVar()
+        self.summary_lbl = ttk.Label(summary_lf, textvariable=self.summary_var,
+                                     justify="left", anchor="w")
+        self.summary_lbl.pack(fill="x")
+        summary_lf.bind(
+            "<Configure>",
+            lambda e: self.summary_lbl.configure(
+                wraplength=max(200, e.width - 20)))
 
         paned = PanedWindow(frame, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=5, pady=5)
@@ -686,6 +703,29 @@ class GenerateTab(ttk.Frame):
             if profile.get("layer3"):
                 self._populate_l3_ip_rows()
         self._show_step(2)
+
+    def _summary_inputs(self):
+        """The (model, profile, roles, base, sw) a render would use now."""
+        mn = self.model_cb.get()
+        profile = dict(self.app.profiles[self.profile_cb.get()])
+        profile["port_assignments"] = self._get_pa_list()
+        return (self.app.models[mn], profile, self.app.roles,
+                self.app.resolved_base(profile), self._sw_dict())
+
+    def _refresh_summary(self):
+        """Recompute the dry-run summary shown above the Generate button.
+
+        Runs when Step 3 is entered and again on each Generate, so it
+        reflects the details typed on this step as well.
+        """
+        try:
+            text = format_summary(dry_run_summary(
+                *self._summary_inputs(), model_name=self.model_cb.get()))
+        except Exception:
+            # A session restored against a deleted model/profile, or a
+            # half-built form - the summary is advisory, never blocking.
+            text = "Select a model and a site profile to see a summary."
+        self.summary_var.set(text)
 
     def _step3_back(self):
         self.preview.configure(state="normal")
@@ -1666,6 +1706,7 @@ class GenerateTab(ttk.Frame):
             if profile_chk.get("layer3"):
                 self._populate_l3_ip_rows()
         sw = self._sw_dict()
+        self._refresh_summary()
         if not sw["hostname"]:
             _dialog("Missing", "Hostname is required.", "warning")
             return

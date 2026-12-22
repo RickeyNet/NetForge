@@ -437,6 +437,66 @@ print("FILTER_OK")
 """
 
 
+# Walks the Generate wizard to Step 3 and checks the dry-run summary: filled
+# in when the step is entered, refreshed by Generate with what was typed on
+# the step, and harmless when the chosen model no longer exists. The model
+# and profile are added in memory only and pop-ups are replaced.
+_SUMMARY = r"""
+import sys
+import tkinter as tk
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+import netforge.tabs.generate as gmod
+from netforge.app import App
+
+gmod._dialog = lambda *a, **k: None
+gmod._ask = lambda *a, **k: True
+
+app = App(root)
+app.models["Sum-Model"] = {"stack_members": 2, "port_groups": [
+    {"prefix": "GigabitEthernet1/0/", "start": 1, "end": 4}]}
+app.profiles["Sum-L3"] = {
+    "layer3": True, "mgmt_vlan": "10",
+    "l3_sections": {"loopback": {"enabled": True}},
+    "port_assignments": [
+        {"interfaces": "GigabitEthernet1/0/1", "role": "Sum-Role"},
+        {"interfaces": "GigabitEthernet1/0/9", "role": "Sum-Role"}]}
+app.roles["Sum-Role"] = {"commands": "description {{ nope }}"}
+tab = app.gen_tab
+tab.refresh_combos()
+assert tab.summary_var.get() == "", tab.summary_var.get()
+tab.model_cb.set("Sum-Model")
+tab.profile_cb.set("Sum-L3")
+tab._step1_next()
+tab._step2_next()
+text = tab.summary_var.get()
+assert "Model: Sum-Model (stack of 2)" in text, text
+assert "Ports: 2 assigned, " in text, text
+assert "Loopback0 address: not set" in text, text
+assert "nope" in text and "GigabitEthernet1/0/9 is not on" in text, text
+
+# The panel sits between the form and the button row.
+tab.update_idletasks()
+panel = tab.summary_lbl.master
+assert panel.winfo_manager() == "pack" and panel.pack_info()["side"] == "bottom"
+
+# Generate re-reads the step's own fields.
+app._push_recent = lambda *a, **k: None   # keep data/recent.json untouched
+tab.hostname.insert(0, "sw1")
+tab._generate()
+assert "Model: Sum-Model" in tab.summary_var.get()
+
+# A model deleted under the wizard: a hint, not a crash.
+del app.models["Sum-Model"]
+tab._refresh_summary()
+assert tab.summary_var.get().startswith("Select a model"), tab.summary_var.get()
+root.destroy()
+print("SUMMARY_OK")
+"""
+
 # Presses "Compare with file..." on the Generate tab's preview step: with
 # no preview, with a file that differs, with one that only differs in line
 # endings and trailing spaces, with the file picker cancelled and with a
@@ -1134,6 +1194,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"search filter failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("FILTER_OK", proc.stdout)
+
+    def test_step3_shows_the_dry_run_summary_above_generate(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _SUMMARY],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"summary panel failed\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("SUMMARY_OK", proc.stdout)
 
     def test_compare_with_file_opens_the_diff_dialog(self):
         proc = subprocess.run(
