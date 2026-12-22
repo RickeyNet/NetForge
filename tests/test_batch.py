@@ -474,5 +474,22 @@ class TestGenerateBatch(unittest.TestCase):
         self.assertFalse(os.path.exists(self.folder))
 
 
+class TestTemplate(unittest.TestCase):
+    def test_template_is_a_header_the_parser_accepts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "template.csv")
+            batch.write_csv_template(path)
+            text = Path(path).read_text(encoding="utf-8")
+            self.assertEqual(text.strip().split(","), list(batch.COLUMNS))
+            self.assertEqual(len(text.splitlines()), 1)
+            # Header only: no rows. With a row added, no column is unknown.
+            self.assertEqual(parse_batch_csv(path, MODELS, PROFILES), [])
+            row = {"hostname": "sw-01", "model": "C9300-48P",
+                   "profile": "Site A"}
+            line = ",".join(row.get(c, "") for c in batch.COLUMNS)
+            results = parse(text + line + "\n")
+            self.assertEqual(results[0]["problems"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

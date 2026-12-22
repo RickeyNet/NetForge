@@ -25,6 +25,7 @@ from netforge.tabs import (
     ProfilesTab,
     RolesTab,
 )
+from netforge.ui.batch_dialog import _BatchDialog
 from netforge.ui.helpers import _ask, _dialog
 from netforge.ui.theme import (
     C,
@@ -73,10 +74,15 @@ class App:
         file_mb = tk.Menubutton(self.menubar_frame, text="File", **menu_kw)
         file_mb.pack(side="left")
         file_menu = tk.Menu(file_mb, **drop_kw)
+        self._file_menu = file_menu
+        self._batch_dialog = None
         file_menu.add_command(label="Export Settings...",
                               command=self._export_settings)
         file_menu.add_command(label="Import Settings...",
                               command=self._import_settings)
+        file_menu.add_separator()
+        file_menu.add_command(label="Batch from CSV...",
+                              command=self._open_batch_dialog)
         file_menu.add_separator()
         self._recent_profiles_menu = tk.Menu(file_menu, **drop_kw)
         self._recent_zips_menu     = tk.Menu(file_menu, **drop_kw)
@@ -286,6 +292,12 @@ class App:
         except Exception:
             pass
         return "break"
+
+    # ---- batch generation ----
+    def _open_batch_dialog(self):
+        """Open the Batch from CSV dialog and return it."""
+        self._batch_dialog = _BatchDialog(self)
+        return self._batch_dialog
 
     # ---- export / import settings ----
     _SETTINGS_FILES = [

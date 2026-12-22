@@ -16,8 +16,9 @@ Feature ideas based on the current app structure and product scope.
   Warn when a site profile assigns interfaces that do not exist on the selected model or stack size.
   Done in `validate.py` (`_unknown_interface_warnings`): range-expands each assignment, matches loosely so abbreviations are fine (Gi == GigabitEthernet), and flags only ports in a family the model has whose number is out of range or beyond the stack size.
 
-- [ ] Add batch generation from CSV
+- [x] Add batch generation from CSV
   Let users import a CSV of hostnames, management IPs, gateways, passwords, and profile selections to generate many switch configs in one pass.
+  Done: File > "Batch from CSV..." opens `_BatchDialog` (`netforge/ui/batch_dialog.py`), which parses and writes through `netforge/batch.py` and lists every row's outcome; documented in the Guide tab.
 
 - [ ] Add per-project settings snapshots
   Save timestamped backups of models, roles, profiles, and base settings so users can roll back bad edits without replacing everything from a ZIP import.
@@ -108,8 +109,8 @@ Feature ideas based on the current app structure and product scope.
 - [x] Add duplicate actions next
   This is a small implementation with immediate day-to-day value. (Done: a "Duplicate" button and `_duplicate` method on the Models, Roles, Profiles, and Base tabs in `netforge/tabs/`, naming copies via `_copy_name` in `netforge/ui/helpers.py`.)
 
-- [ ] Add batch generation after that
-  This turns the tool from a single-switch helper into a stronger operational workflow tool.
+- [x] Add batch generation after that
+  This turns the tool from a single-switch helper into a stronger operational workflow tool. (Done: see "Add batch generation from CSV" above.)
 
 ## Code Refactoring: Break `NetForge.py` into Modules
 

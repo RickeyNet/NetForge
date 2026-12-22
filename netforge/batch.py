@@ -44,6 +44,10 @@ for _canon, _others in _ALIASES.items():
     for _n in (_canon,) + _others:
         _COLUMN[_n] = _canon
 
+# The columns a batch CSV may have, by their plain names, in the order
+# the template lists them.
+COLUMNS = tuple(_ALIASES)
+
 MAX_STACK = 16
 # The Generate tab's fallback when the base settings name no template.
 DEFAULT_FILENAME_TEMPLATE = "{{ hostname }}_{{ model }}_{{ profile }}"
@@ -252,6 +256,12 @@ def parse_batch_csv(path, models, profiles):
     """
     with open(path, "rb") as f:
         return parse_batch_text(_decode(f.read()), models, profiles)
+
+
+def write_csv_template(path):
+    """Write a header-only CSV naming every column the parser accepts."""
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerow(COLUMNS)
 
 
 def _default_port_assignments(profile):

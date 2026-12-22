@@ -177,6 +177,8 @@ class GuideTab(ttk.Frame):
             "share your setup with teammates.\n"
             "  Import Settings...    Load a previously exported ZIP. "
             "Overwrites the current data.\n"
+            "  Batch from CSV...     Generate configs for many switches "
+            "from one spreadsheet. See 'Batch Generation from CSV' below.\n"
             "  Recent Profiles       Jump straight to a recently used site "
             "profile in the wizard.\n"
             "  Recent Settings ZIPs  Re-import a recent settings backup.\n"
@@ -743,6 +745,66 @@ class GuideTab(ttk.Frame):
             "doesn't lose characters. Tick 'Run write memory when finished' "
             "to save to startup-config at the end. Requires the 'pyserial' "
             "Python package.")
+
+        # ---- Batch generation ----
+        heading("Batch Generation from CSV")
+        body(
+            "File > Batch from CSV... builds a config file for every "
+            "switch listed in a spreadsheet, without stepping through the "
+            "wizard for each one. Save the spreadsheet as CSV, with a "
+            "header row and then one row per switch.")
+        subheading("Running a Batch")
+        body(
+            "1.  Click 'Save CSV template' to get an empty file with every "
+            "column the batch accepts, and fill in one row per switch.\n"
+            "2.  Choose the CSV file and the output folder.\n"
+            "3.  Click 'Generate Configs'.\n\n"
+            "The Results list then shows every row with its outcome:\n"
+            "  Written   the config file was saved (its name is shown)\n"
+            "  Skipped   a file with that name is already in the folder\n"
+            "  Failed    the row has problems, each listed under it\n\n"
+            "One bad row never stops the others, and existing files are "
+            "never overwritten. So after fixing the failed rows you can "
+            "run the same CSV again: rows already written show as Skipped "
+            "and only the fixed ones are added. To regenerate a switch, "
+            "delete its file first or pick an empty folder.")
+        subheading("CSV Columns")
+        body(
+            "Only hostname, model and profile are required. Model and "
+            "profile must match names on the Switch Models and Site "
+            "Profiles tabs. Column names are matched loosely: 'Management "
+            "IP', 'mgmt_ip' and 'mgmt-ip' are the same column. Columns you "
+            "don't need can be deleted.")
+        code(
+            "hostname           Switch hostname (must be unique in the file)\n"
+            "model              Switch model name\n"
+            "profile            Site profile name\n"
+            "stack_size         Stack members, 1-16 (blank = the model's own)\n"
+            "mgmt_ip            Management IP address\n"
+            "mgmt_mask          Management subnet mask\n"
+            "default_gateway    Default gateway\n"
+            "enable_secret      Enable secret\n"
+            "admin_password     Local user's password\n"
+            "local_username     Local user's name (default: admin)\n"
+            "domain_name        IP domain name\n"
+            "oob_ip / oob_mask  Out-of-band management address\n"
+            "work_order         Work order (for the file name)\n"
+            "vlan_definitions   VLANs, separated by ';'\n"
+            "router_id          Router ID")
+        body(
+            "Each switch gets its profile's own port assignments and base "
+            "settings, as if you had clicked straight through the wizard. "
+            "Files are named by the base settings' filename template and "
+            "saved as .txt. Per-switch Layer 3 details (interface IPs, "
+            "static routes, BGP peers) have no columns: generate those "
+            "switches in the wizard.\n\n"
+            "A batch CSV holds passwords in plain text. Keep it somewhere "
+            "safe and delete it when the switches are built.")
+        subheading("Example CSV")
+        code(
+            "hostname,model,profile,mgmt_ip,mgmt_mask,default_gateway\n"
+            "SW-FLOOR1,C9200L-24T-4G-A,Branch,10.1.1.11,255.255.255.0,10.1.1.1\n"
+            "SW-FLOOR2,C9200L-24T-4G-A,Branch,10.1.1.12,255.255.255.0,10.1.1.1")
 
         # ---- Config Order ----
         heading("Generated Config Order")
