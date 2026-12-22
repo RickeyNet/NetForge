@@ -9,6 +9,7 @@ import zipfile
 from tkinter import filedialog, ttk
 from typing import Any
 
+from netforge.data import snapshots
 from netforge.data.base_settings import load_base_settings, resolve_base
 from netforge.data.storage import (
     DATA_DIR,
@@ -27,6 +28,7 @@ from netforge.tabs import (
 )
 from netforge.ui.batch_dialog import _BatchDialog
 from netforge.ui.helpers import _ask, _dialog
+from netforge.ui.snapshots_dialog import _SnapshotsDialog
 from netforge.ui.theme import (
     C,
     THEMES,
@@ -76,10 +78,13 @@ class App:
         file_menu = tk.Menu(file_mb, **drop_kw)
         self._file_menu = file_menu
         self._batch_dialog = None
+        self._snapshots_dialog = None
         file_menu.add_command(label="Export Settings...",
                               command=self._export_settings)
         file_menu.add_command(label="Import Settings...",
                               command=self._import_settings)
+        file_menu.add_command(label="Snapshots...",
+                              command=self._open_snapshots_dialog)
         file_menu.add_separator()
         file_menu.add_command(label="Batch from CSV...",
                               command=self._open_batch_dialog)
@@ -299,6 +304,21 @@ class App:
         self._batch_dialog = _BatchDialog(self)
         return self._batch_dialog
 
+    # ---- settings snapshots ----
+    def _open_snapshots_dialog(self):
+        """Open the Snapshots dialog and return it."""
+        self._snapshots_dialog = _SnapshotsDialog(self)
+        return self._snapshots_dialog
+
+    def _reload_settings(self):
+        """Re-read the settings files and rebuild every tab."""
+        self.models   = load_json("models.json",       {})
+        self.roles    = load_json("roles.json",         {})
+        self.profiles = load_json("profiles.json",      {})
+        self.base     = load_base_settings()
+        self._migrate_profile_credentials()
+        self._rebuild_tabs()
+
     # ---- export / import settings ----
     _SETTINGS_FILES = [
         "models.json", "roles.json", "profiles.json", "base_settings.json",
@@ -353,6 +373,17 @@ class App:
                         "Continue?"):
                     return
                 os.makedirs(DATA_DIR, exist_ok=True)
+                # Keep a way back: snapshot the current settings before
+                # the first file is overwritten. No snapshot, no import.
+                try:
+                    snapshots.create_snapshot()
+                except OSError as exc:
+                    _dialog(
+                        "Import Error",
+                        "Could not save a snapshot of your current "
+                        f"settings, so nothing was imported.\n\n{exc}",
+                        "error")
+                    return
                 # Do not trust zf.extract() with archive-supplied paths
                 # (Zip Slip). Read each member and write it ourselves to a
                 # path built from a known-good basename inside DATA_DIR.
@@ -383,12 +414,7 @@ class App:
 
         self._push_recent("zips", path)
         # reload data and refresh all tabs
-        self.models   = load_json("models.json",       {})
-        self.roles    = load_json("roles.json",         {})
-        self.profiles = load_json("profiles.json",      {})
-        self.base     = load_base_settings()
-        self._migrate_profile_credentials()
-        self._rebuild_tabs()
+        self._reload_settings()
         _dialog("Imported",
                 "Settings imported successfully.\nAll tabs have been refreshed.")
 

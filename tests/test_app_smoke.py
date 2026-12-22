@@ -134,6 +134,158 @@ root.destroy()
 print("BATCH_OK")
 """
 
+# Opens File > Snapshots and takes, restores and auto-takes snapshots.
+# The data folder is repointed at a temp copy of the bundled data before
+# the app is imported, so the real settings files are never touched, and
+# the pop-ups are replaced so nothing waits for a click.
+_SNAPSHOTS = r"""
+import os
+import sys
+import tempfile
+import tkinter as tk
+import zipfile
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+tmp = tempfile.TemporaryDirectory()
+from netforge.data import storage
+storage.DATA_DIR = os.path.join(tmp.name, "data")
+import netforge.app as appmod
+import netforge.ui.snapshots_dialog as dlgmod
+from netforge.data import snapshots
+assert appmod.DATA_DIR == storage.DATA_DIR
+assert os.path.isfile(os.path.join(storage.DATA_DIR, "models.json"))
+
+asked, told, answer = [], [], [True]
+def fake_ask(title, msg):
+    asked.append((title, msg))
+    return answer[0]
+appmod._ask = dlgmod._ask = fake_ask
+appmod._dialog = lambda title, msg, kind="info": told.append((title, kind))
+
+MODEL = {"provision": "c9300-48p", "stack_members": 1,
+         "port_groups": [{"prefix": "GigabitEthernet1/0/",
+                          "start": 1, "end": 48}]}
+def set_marker(name):
+    models = {k: v for k, v in storage.load_json("models.json", {}).items()
+              if not k.startswith("Snap-")}
+    models[name] = MODEL
+    storage.save_json("models.json", models)
+def markers():
+    return sorted(k for k in storage.load_json("models.json", {})
+                  if k.startswith("Snap-"))
+
+app = appmod.App(root)
+menu = app._file_menu
+labels = [menu.entrycget(i, "label") if menu.type(i) == "command" else ""
+          for i in range(menu.index("end") + 1)]
+assert labels.count("Snapshots...") == 1, labels
+at = labels.index("Snapshots...")
+assert labels[at - 1] == "Import Settings...", labels
+
+menu.invoke(at)
+dlg = app._snapshots_dialog
+assert dlg is not None and dlg.dlg.winfo_exists()
+root.update()
+assert dlg.rows_text() == []
+
+# Nothing selected: a message, no confirmation, nothing changed.
+dlg._restore()
+assert asked == [] and "Select a snapshot" in dlg.status.cget("text")
+
+# Take: one row showing its date and size.
+set_marker("Snap-A")
+dlg._take()
+rows = dlg.rows_text()
+assert len(rows) == 1 and len(snapshots.list_snapshots()) == 1, rows
+date_a = snapshots.list_snapshots()[0]["created"].strftime(
+    "%Y-%m-%d %H:%M:%S")
+assert rows[0].startswith(date_a), rows
+assert rows[0].rstrip().endswith(("KB", "MB", " B")), rows
+assert "Snapshot taken" in dlg.status.cget("text")
+
+# Restore, answering No: asked with the date, nothing changed.
+set_marker("Snap-B")
+dlg.select(0)
+answer[0] = False
+dlg._restore()
+assert len(asked) == 1 and date_a in asked[0][1], asked
+assert markers() == ["Snap-B"] and len(dlg.rows_text()) == 1
+
+# Restore, answering Yes: files back, tabs reloaded, undo snapshot listed.
+answer[0] = True
+old_tab = app.gen_tab
+dlg._restore()
+root.update()
+assert date_a in asked[1][1], asked
+assert markers() == ["Snap-A"], markers()
+assert "Snap-A" in app.models and "Snap-B" not in app.models
+assert app.gen_tab is not old_tab and len(app.nb.tabs()) >= 5
+assert len(dlg.rows_text()) == 2, dlg.rows_text()
+assert "Restored" in dlg.status.cget("text")
+assert dlg.dlg.winfo_exists()
+
+# Import Settings snapshots the current settings before overwriting.
+src = os.path.join(tmp.name, "incoming.zip")
+with zipfile.ZipFile(src, "w") as zf:
+    zf.writestr("models.json", '{"Snap-Imported": {}}')
+app._import_settings_from_path(src)
+root.update()
+assert markers() == ["Snap-Imported"], markers()
+assert list(app.models) == ["Snap-Imported"]
+snaps = snapshots.list_snapshots()
+assert len(snaps) == 3, snaps
+with zipfile.ZipFile(snaps[0]["path"]) as zf:
+    before = zf.read("models.json").decode("utf-8")
+assert "Snap-A" in before and "Snap-Imported" not in before
+assert told[-1] == ("Imported", "info"), told
+
+# Declining the import takes no snapshot.
+answer[0] = False
+app._import_settings_from_path(src)
+assert len(snapshots.list_snapshots()) == 3
+answer[0] = True
+
+# No snapshot, no import: a snapshot that can't be written stops it.
+real_create = snapshots.create_snapshot
+def broken(now=None):
+    raise OSError("disk full")
+snapshots.create_snapshot = broken
+set_marker("Snap-C")
+app._import_settings_from_path(src)
+assert markers() == ["Snap-C"], markers()
+assert told[-1] == ("Import Error", "error"), told
+# ... and the dialog reports it instead of raising.
+dlg._take()
+assert "Could not take a snapshot" in dlg.status.cget("text")
+snapshots.create_snapshot = real_create
+
+# A snapshot that vanished after it was listed (another window pruned
+# it): reported in the dialog, settings untouched, list brought up to date.
+dlg.refresh()
+dlg.select(0)
+os.remove(dlg.snaps[0]["path"])
+dlg._restore()
+assert "Could not restore" in dlg.status.cget("text")
+assert markers() == ["Snap-C"] and len(dlg.rows_text()) == 2
+
+# Leftovers of a run that stopped partway, and files that aren't
+# snapshots, are not listed.
+folder = snapshots.snapshots_dir()
+for stray in ("snapshot-20250101-000000-000000.zip.tmp", "notes.txt"):
+    open(os.path.join(folder, stray), "w").close()
+dlg.refresh()
+assert len(dlg.rows_text()) == 2
+
+dlg.dlg.destroy()
+root.destroy()
+tmp.cleanup()
+print("SNAPSHOTS_OK")
+"""
+
+
 
 class TestAppSmoke(unittest.TestCase):
     def test_app_builds_all_tabs(self):
@@ -159,6 +311,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"batch dialog failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("BATCH_OK", proc.stdout)
+
+    def test_snapshots_dialog_takes_restores_and_import_snapshots(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _SNAPSHOTS],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"snapshots dialog failed\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("SNAPSHOTS_OK", proc.stdout)
 
 
 if __name__ == "__main__":
