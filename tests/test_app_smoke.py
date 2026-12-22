@@ -65,6 +65,7 @@ root.withdraw()
 from netforge.app import App
 from netforge import batch
 from netforge.batch import COLUMNS
+from netforge.ui.theme import C
 app = App(root)
 
 def finish(dlg, limit=60):
@@ -145,6 +146,46 @@ with tempfile.TemporaryDirectory() as tmp:
     finish(dlg)
     assert dlg.outcomes == []
     assert "Could not read" in dlg.status.cget("text")
+
+    # A CSV with no switch rows (header only, or empty) says so and
+    # writes nothing; the last good choice of files is kept.
+    blank = os.path.join(tmp, "blank.csv")
+    open(blank, "w").close()
+    for empty in (tpl, blank):
+        dlg.csv_entry.delete(0, "end")
+        dlg.csv_entry.insert(0, empty)
+        dlg._run()
+        finish(dlg)
+        assert dlg.outcomes == [], dlg.outcomes
+        assert "no switch rows" in dlg.status.cget("text"), \
+            dlg.status.cget("text")
+        assert str(dlg.status.cget("foreground")) == C["red"]
+        assert str(dlg.run_btn.cget("state")) == "normal"
+        assert dlg.results_text().strip() == ""
+        assert len(os.listdir(out)) == 1
+        assert app._batch_last == {"csv": src, "folder": out}
+
+    # An output folder that is really a file: a message, no run, and
+    # the file is left as it was.
+    dlg.csv_entry.delete(0, "end")
+    dlg.csv_entry.insert(0, src)
+    not_a_folder = os.path.join(tmp, "notes.txt")
+    with open(not_a_folder, "w", encoding="utf-8") as f:
+        f.write("keep me")
+    dlg.folder_entry.delete(0, "end")
+    dlg.folder_entry.insert(0, not_a_folder)
+    dlg._run()
+    assert not dlg.running and dlg._worker is None
+    assert dlg.outcomes == [], dlg.outcomes
+    assert "is a file, not a folder" in dlg.status.cget("text"), \
+        dlg.status.cget("text")
+    assert str(dlg.status.cget("foreground")) == C["red"]
+    assert str(dlg.run_btn.cget("state")) == "normal"
+    with open(not_a_folder, encoding="utf-8") as f:
+        assert f.read() == "keep me"
+    assert len(os.listdir(out)) == 1
+    dlg.folder_entry.delete(0, "end")
+    dlg.folder_entry.insert(0, out)
 
     # The window stays alive during a run: with the worker held inside
     # the first row, events are still handled, progress is shown, and a
