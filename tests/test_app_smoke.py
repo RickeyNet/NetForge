@@ -54,6 +54,8 @@ import csv
 import os
 import sys
 import tempfile
+import threading
+import time
 import tkinter as tk
 try:
     root = tk.Tk()
@@ -61,8 +63,18 @@ except tk.TclError:
     sys.exit(99)
 root.withdraw()
 from netforge.app import App
+from netforge import batch
 from netforge.batch import COLUMNS
 app = App(root)
+
+def finish(dlg, limit=60):
+    # The batch runs on a worker thread; keep the window's events going
+    # until the dialog has shown the last row.
+    end = time.monotonic() + limit
+    while dlg.running:
+        assert time.monotonic() < end, "batch did not finish"
+        root.update()
+        time.sleep(0.01)
 app.models["Batch-Test-Model"] = {
     "provision": "c9300-48p", "stack_members": 1,
     "port_groups": [{"prefix": "GigabitEthernet1/0/", "start": 1, "end": 48}]}
@@ -103,7 +115,9 @@ with tempfile.TemporaryDirectory() as tmp:
     dlg.csv_entry.insert(0, src)
     dlg.folder_entry.insert(0, out)
     dlg._run()
-    root.update()
+    assert dlg.running and str(dlg.run_btn.cget("state")) == "disabled"
+    finish(dlg)
+    assert str(dlg.run_btn.cget("state")) == "normal"
     got = [(o["hostname"], o["status"]) for o in dlg.outcomes]
     assert got == [("bt-sw-01", "written"), ("bt-sw-02", "failed")], \
         dlg.outcomes
@@ -119,6 +133,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Run again (as after a restart partway through): the finished file
     # is kept and reported as skipped, not overwritten.
     dlg._run()
+    finish(dlg)
     assert [o["status"] for o in dlg.outcomes] == ["skipped", "failed"]
     assert "Skipped" in dlg.results_text()
     assert len(os.listdir(out)) == 1
@@ -127,9 +142,80 @@ with tempfile.TemporaryDirectory() as tmp:
     dlg.csv_entry.delete(0, "end")
     dlg.csv_entry.insert(0, os.path.join(tmp, "missing.csv"))
     dlg._run()
+    finish(dlg)
     assert dlg.outcomes == []
     assert "Could not read" in dlg.status.cget("text")
-    dlg.dlg.destroy()
+
+    # The window stays alive during a run: with the worker held inside
+    # the first row, events are still handled, progress is shown, and a
+    # second click on Generate starts nothing.
+    big = os.path.join(tmp, "big.csv")
+    with open(big, "w", encoding="utf-8", newline="") as f:
+        f.write("Hostname,Model,Profile,Management IP,Mask,Gateway\n")
+        for i in range(1, 6):
+            f.write(f"hold-sw-{i:02d},Batch-Test-Model,Batch Test Site,"
+                    f"10.0.1.{i},255.255.255.0,10.0.0.1\n")
+    dlg.csv_entry.delete(0, "end")
+    dlg.csv_entry.insert(0, big)
+    entered, release = threading.Event(), threading.Event()
+    real_render = batch.render_config
+    def held_render(*a, **k):
+        entered.set()
+        assert release.wait(30)
+        return real_render(*a, **k)
+    batch.render_config = held_render
+    try:
+        dlg._run()
+        end = time.monotonic() + 30
+        while not entered.is_set():
+            assert time.monotonic() < end, "worker never started"
+            root.update()
+            time.sleep(0.01)
+        assert threading.current_thread() is threading.main_thread()
+        ticks = []
+        root.after(0, ticks.append, 1)
+        for _ in range(10):
+            root.update()
+            time.sleep(0.01)
+        assert ticks == [1], "window did not handle events during the run"
+        assert dlg.running and dlg.outcomes == []
+        assert "of 5" in dlg.status.cget("text"), dlg.status.cget("text")
+        worker = dlg._worker
+        dlg._run()                      # ignored while one is running
+        assert dlg._worker is worker
+    finally:
+        release.set()
+    finish(dlg)
+    batch.render_config = real_render
+    assert [o["status"] for o in dlg.outcomes] == ["written"] * 5
+    assert "5 written, 0 skipped, 0 failed" in dlg.status.cget("text")
+    assert dlg.results_text().count("Written") == 5
+
+    # Closing the dialog partway stops the run after the row in hand:
+    # the rows not reached are never written.
+    stop_out = os.path.join(tmp, "stopped")
+    dlg.folder_entry.delete(0, "end")
+    dlg.folder_entry.insert(0, stop_out)
+    entered.clear()
+    release.clear()
+    batch.render_config = held_render
+    try:
+        dlg._run()
+        end = time.monotonic() + 30
+        while not entered.is_set():
+            assert time.monotonic() < end, "worker never started"
+            root.update()
+            time.sleep(0.01)
+        worker = dlg._worker
+        dlg.dlg.destroy()
+        root.update()
+    finally:
+        release.set()
+    worker.join(30)
+    assert not worker.is_alive()
+    batch.render_config = real_render
+    root.update()                       # no late callback into a dead window
+    assert len(os.listdir(stop_out)) == 1, os.listdir(stop_out)
 root.destroy()
 print("BATCH_OK")
 """

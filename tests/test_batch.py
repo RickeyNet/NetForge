@@ -627,6 +627,46 @@ class TestGenerateBatch(unittest.TestCase):
                          [])
         self.assertFalse(os.path.exists(self.folder))
 
+    def test_progress_reports_each_row_as_it_finishes(self):
+        seen = []
+
+        def progress(out):
+            # Called when the row is done: a written row's file is there.
+            seen.append((out["hostname"], out["status"],
+                         sorted(os.listdir(self.folder))
+                         if os.path.isdir(self.folder) else []))
+
+        out = self.run_batch(
+            B_HEADER + _row("sw-01") + _row("sw-02", model="No-Such")
+            + _row("sw-03", ip="10.0.0.13"), progress=progress)
+        self.assertEqual(seen, [
+            ("sw-01", "written", ["sw-01.txt"]),
+            ("sw-02", "failed", ["sw-01.txt"]),
+            ("sw-03", "written", ["sw-01.txt", "sw-03.txt"])])
+        self.assertEqual([o["status"] for o in out],
+                         ["written", "failed", "written"])
+
+    def test_should_stop_leaves_the_remaining_rows_alone(self):
+        done = []
+        out = self.run_batch(
+            B_HEADER + _row("sw-01") + _row("sw-02", ip="10.0.0.12")
+            + _row("sw-03", ip="10.0.0.13"),
+            progress=done.append, should_stop=lambda: len(done) >= 2)
+        self.assertEqual([o["hostname"] for o in out], ["sw-01", "sw-02"])
+        self.assertEqual(self.files(), ["sw-01.txt", "sw-02.txt"])
+        # A rerun (as after a restart partway through) picks up the rest.
+        out = self.run_batch(
+            B_HEADER + _row("sw-01") + _row("sw-02", ip="10.0.0.12")
+            + _row("sw-03", ip="10.0.0.13"))
+        self.assertEqual([o["status"] for o in out],
+                         ["skipped", "skipped", "written"])
+
+    def test_should_stop_before_the_first_row_writes_nothing(self):
+        out = self.run_batch(B_HEADER + _row("sw-01"),
+                             should_stop=lambda: True)
+        self.assertEqual(out, [])
+        self.assertFalse(os.path.exists(self.folder))
+
 
 class TestTemplate(unittest.TestCase):
     def test_template_is_a_header_the_parser_accepts(self):

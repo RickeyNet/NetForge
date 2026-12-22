@@ -775,7 +775,11 @@ class GuideTab(ttk.Frame):
             "never overwritten. So after fixing the failed rows you can "
             "run the same CSV again: rows already written show as Skipped "
             "and only the fixed ones are added. To regenerate a switch, "
-            "delete its file first or pick an empty folder.")
+            "delete its file first or pick an empty folder.\n\n"
+            "A large CSV takes a while. Rows are listed as they finish and "
+            "the status line counts them. Closing the window stops the run "
+            "after the switch in hand; the files already written stay, and "
+            "running the same CSV again adds the rest.")
         subheading("CSV Columns")
         body(
             "Only hostname, model and profile are required. Model and "

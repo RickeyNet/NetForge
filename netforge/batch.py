@@ -365,7 +365,8 @@ def _remove_stale_tmp(folder, now=None):
 
 
 def generate_batch(rows, folder, models, profiles, roles, base_root,
-                   template=None, extension=".txt"):
+                   template=None, extension=".txt", progress=None,
+                   should_stop=None):
     """Render every good row from the parser and write one file each.
 
     ``rows`` is the list :func:`parse_batch_csv` returns. ``models``,
@@ -387,10 +388,18 @@ def generate_batch(rows, folder, models, profiles, roles, base_root,
     - ``problems``: why it was skipped or failed; empty when written
     - ``warnings``: advisory validation messages; the file is still
       written
+
+    ``progress``, when given, is called with each row's outcome as soon
+    as that row is finished, so a caller can show a long run as it goes.
+    ``should_stop``, when given, is asked before each row; once it
+    returns true the remaining rows are left alone (nothing is written
+    for them and they get no outcome).
     """
     outcomes = []
     _remove_stale_tmp(folder)
     for r in rows or []:
+        if should_stop is not None and should_stop():
+            break
         out = {"row": r.get("row"), "hostname": r.get("hostname", ""),
                "status": "failed", "path": None, "problems": [],
                "warnings": []}
@@ -445,4 +454,7 @@ def generate_batch(rows, folder, models, profiles, roles, base_root,
         except Exception as exc:  # one bad row must not stop the batch
             out["status"] = "failed"
             out["problems"] = [f"Could not generate: {exc}"]
+        finally:
+            if progress is not None:
+                progress(out)
     return outcomes
