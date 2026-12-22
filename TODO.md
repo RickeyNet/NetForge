@@ -24,8 +24,9 @@ Feature ideas based on the current app structure and product scope.
   Save timestamped backups of models, roles, profiles, and base settings so users can roll back bad edits without replacing everything from a ZIP import.
   Done: storage in `netforge/data/snapshots.py` (create, list, restore with an undo snapshot, keep newest 20), tested in `tests/test_snapshots.py`. File > "Snapshots..." opens `_SnapshotsDialog` (`netforge/ui/snapshots_dialog.py`) to list, take and restore them, and Import Settings takes one before it overwrites anything.
 
-- [ ] Add a saveable generation session
+- [x] Add a saveable generation session
   Save and reload the Step 1 to Step 3 wizard state for a switch that is in progress, including chosen model, profile, assignments, and switch details.
+  Done: `GenerateTab.session_state()` and `apply_session()` in `netforge/tabs/generate.py`; File > "Save session..." and "Open session..." write and read it as a JSON file. The file holds passwords in clear text and the save dialog says so. A session whose model or profile is gone is refused with nothing changed.
 
 ## Workflow Improvements
 

@@ -26,6 +26,7 @@ from netforge.tabs import (
     ProfilesTab,
     RolesTab,
 )
+from netforge.tabs.generate import SessionError
 from netforge.ui.batch_dialog import _BatchDialog
 from netforge.ui.helpers import _ask, _dialog
 from netforge.ui.snapshots_dialog import _SnapshotsDialog
@@ -85,6 +86,11 @@ class App:
                               command=self._import_settings)
         file_menu.add_command(label="Snapshots...",
                               command=self._open_snapshots_dialog)
+        file_menu.add_separator()
+        file_menu.add_command(label="Save session...",
+                              command=self._save_session)
+        file_menu.add_command(label="Open session...",
+                              command=self._open_session)
         file_menu.add_separator()
         file_menu.add_command(label="Batch from CSV...",
                               command=self._open_batch_dialog)
@@ -303,6 +309,75 @@ class App:
         """Open the Batch from CSV dialog and return it."""
         self._batch_dialog = _BatchDialog(self)
         return self._batch_dialog
+
+    # ---- generation sessions ----
+    def _save_session(self):
+        """Write the Generator wizard's state to a file the person picks.
+        Returns the path, or None when cancelled or failed."""
+        if not _ask(
+                "Save Session",
+                "A session file holds everything entered in the Generator "
+                "wizard, including the enable secret, local user passwords "
+                "and BGP peer passwords, in clear text.\n\n"
+                "Store and share it accordingly. Continue?"):
+            return None
+        state = self.gen_tab.session_state()
+        name = (state["switch"]["hostname"].strip() or "switch") + "_session"
+        for ch in '<>:"/\\|?*':
+            name = name.replace(ch, "_")
+        path = filedialog.asksaveasfilename(
+            title="Save session (passwords are stored in clear text)",
+            defaultextension=".json",
+            initialfile=name + ".json",
+            filetypes=[("NetForge session", "*.json"), ("All", "*.*")])
+        if not path:
+            return None
+        # Write beside the target and swap it in, so a crash partway
+        # through never leaves a half-written session behind.
+        part = path + ".part"
+        try:
+            with open(part, "w", encoding="utf-8") as f:
+                json.dump(state, f, indent=2)
+            os.replace(part, path)
+        except Exception as exc:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            _dialog("Save Session Error", str(exc), "error")
+            return None
+        _dialog("Session Saved",
+                f"Session saved to:\n{path}\n\n"
+                "It contains passwords in clear text.")
+        return path
+
+    def _open_session(self):
+        """Load a saved session file into the Generator wizard. Returns
+        True when it was loaded."""
+        path = filedialog.askopenfilename(
+            title="Open session",
+            filetypes=[("NetForge session", "*.json"), ("All", "*.*")])
+        if not path:
+            return False
+        try:
+            with open(path, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError) as exc:
+            _dialog("Open Session Error",
+                    f"Could not read this session file:\n{exc}\n\n"
+                    "Nothing was changed.", "error")
+            return False
+        try:
+            notes = self.gen_tab.apply_session(state)
+        except SessionError as exc:
+            _dialog("Open Session Error", str(exc), "error")
+            return False
+        self.nb.select(self.gen_tab)
+        if notes:
+            _dialog("Session Opened",
+                    "The session was opened, with these notes:\n- "
+                    + "\n- ".join(notes), "warning")
+        return True
 
     # ---- settings snapshots ----
     def _open_snapshots_dialog(self):

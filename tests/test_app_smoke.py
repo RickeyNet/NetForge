@@ -789,6 +789,303 @@ print("PARTIAL_OK")
 """
 
 
+# Fills in the Generator wizard for a Layer 3 switch (loopback, routed
+# uplinks, management VLAN, SVIs, static routes, BGP, per-switch VLANs),
+# saves it with File > Save session..., reopens it in a rebuilt app (as
+# after a restart) and over a wizard with other values typed in, and
+# renders the same config each time. Then opens sessions whose model or
+# profile is gone, a cut-short file and files that aren't sessions:
+# each is refused with nothing changed. Model, roles and profile exist
+# in memory only; data and files live in a temp folder, and the file
+# pickers and pop-ups are replaced so nothing waits for a click.
+_SESSION = r"""
+import json
+import os
+import sys
+import tempfile
+import tkinter as tk
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+tmp = tempfile.TemporaryDirectory()
+from netforge.data import storage
+storage.DATA_DIR = os.path.join(tmp.name, "data")
+import netforge.app as appmod
+import netforge.tabs.generate as gmod
+
+told, asked, answer, save_to, open_from = [], [], [True], [""], [""]
+def fake_ask(title, msg):
+    asked.append((title, msg))
+    return answer[0]
+def fake_dialog(title, msg, kind="info"):
+    told.append((title, kind, msg))
+appmod._ask = fake_ask
+appmod._dialog = fake_dialog
+gmod._ask = lambda *a, **k: True
+gmod._dialog = fake_dialog
+appmod.filedialog.asksaveasfilename = lambda **kw: save_to[0]
+appmod.filedialog.askopenfilename = lambda **kw: open_from[0]
+
+app = appmod.App(root)
+MODEL, PROFILE = "Session-Test-Model", "Session Test Site"
+def add_settings():
+    app.models[MODEL] = {
+        "provision": "c9300-24p", "stack_members": 2,
+        "port_groups": [
+            {"prefix": "GigabitEthernet1/0/", "start": 1, "end": 24}]}
+    app.roles["Sess Routed"] = {
+        "commands": "no switchport\nip address {{ip}} {{mask}}\nno shut",
+        "requires_ip": True}
+    app.roles["Sess Access"] = {
+        "commands": "switchport mode access\n"
+                    "switchport access vlan {{user_vlan}}"}
+    app.profiles[PROFILE] = {
+        "domain_name": "sess.example",
+        "vlan_definitions": "vlan 2\n name mgmt\nexit\nvlan 3\n name User\nexit",
+        "role_variables": {"user_vlan": "3"},
+        "port_assignments": [
+            {"interfaces": "GigabitEthernet1/0/1", "role": "Sess Routed",
+             "description": "TO-CORE"}],
+        "credentials": {"enable_secret": "profsecret", "users": [
+            {"name": "profuser", "password": "profpass", "privilege": 15}]},
+        "layer3": True, "allow_per_switch_vlans": True,
+        "l3_sections": {
+            "loopback": {"enabled": True, "ip": "",
+                         "mask": "255.255.255.255", "description": "RID"},
+            "routed_mgmt": {"enabled": True, "interface": "", "ip": "",
+                            "mask": "255.255.255.252",
+                            "description": "Uplink"},
+            "mgmt_svi": {"enabled": True, "vlan": "2", "ip": "",
+                         "mask": "255.255.255.248",
+                         "description": "Switch MGMT"}},
+        "svis": [{"vlan": "3", "description": "User_Gateway",
+                  "helper_addresses": [], "mask": "255.255.255.0"}],
+        "ospf": {"enabled": True, "process_id": "1",
+                 "passive_default": False, "passive_interfaces": [],
+                 "networks": []},
+        "bgp": {"instances": [{"local_asn": "65000", "peer_asn": "65001",
+                               "slots": [{"peer_asn": "65001",
+                                          "description": "ISP_Peer"}]}]}}
+add_settings()
+
+def put(w, text):
+    w.delete(0, "end")
+    w.insert(0, text)
+
+tab = app.gen_tab
+tab.model_cb.set(MODEL)
+tab.profile_cb.set(PROFILE)
+tab._step1_next()
+assert tab.current_step == 1
+# Step 2 overrides: a second routed port and an access port.
+tab._add_pa_row({"interfaces": "GigabitEthernet1/0/2",
+                 "role": "Sess Routed", "description": "TO-CORE-B"})
+tab._add_pa_row({"interfaces": "range GigabitEthernet1/0/3-4",
+                 "role": "Sess Access", "description": "users"})
+tab._step2_next()
+assert tab.current_step == 2
+
+# Step 3: every field gets a value of its own.
+put(tab.hostname, "sess-sw-01")
+put(tab.secret, "En4ble!Secret")
+put(tab.domain, "corp.example")
+put(tab.gateway, "10.9.0.1")
+put(tab.work_order, "WO-4711")
+put(tab.router_id, "10.255.0.9")
+tab._add_sw_user({"name": "netops", "password": "Us3r!Pass",
+                  "privilege": 7})
+tab.sw_vlans_text.delete("1.0", "end")
+tab.sw_vlans_text.insert(
+    "1.0", "vlan 2\n name mgmt\nexit\nvlan 30\n name Staff\nexit")
+n = [0]
+def ip():
+    n[0] += 1
+    return "10.9.%d.1" % n[0]
+for kind, grid in tab.l3_gen_grids.items():
+    assert len(grid.rows) == 1, (kind, len(grid.rows))
+    for row in grid.rows:
+        f = row["fields"]
+        put(f["ip"], ip())
+        if hasattr(f.get("description"), "insert"):
+            put(f["description"], "desc " + kind)
+put(tab.l3_gen_grids["loopback"].rows[0]["fields"]["mask"],
+    "255.255.255.255")
+assert [r["iface_name"] for r in tab.l3_ip_rows] == [
+    "GigabitEthernet1/0/1", "GigabitEthernet1/0/2"], tab.l3_ip_rows
+for r in tab.l3_ip_rows:
+    put(r["ip"], ip())
+    put(r["mask"], "255.255.255.252")
+assert len(tab.svi_ip_rows) == 1 and tab.svi_ip_rows[0]["editable"]
+svi = tab.svi_ip_rows[0]
+put(svi["vlan"], "30")
+put(svi["desc"], "Staff_Gateway")
+put(svi["ip"], "10.9.30.1")
+put(svi["mask"], "255.255.254.0")
+tab._add_l3_static({"prefix": "172.20.0.0", "mask": "255.255.0.0",
+                    "next_hop": "10.9.0.5", "description": "to lab"})
+assert len(tab.bgp_inst_blocks) == 1
+blk = tab.bgp_inst_blocks[0]
+put(blk["isp_gateway"], "198.51.100.1")
+put(blk["user_network"], "203.0.113.0")
+put(blk["user_mask"], "255.255.255.128")
+put(blk["circuit_id"], "CKT-88")
+put(blk["peers"][0]["ip"], "198.51.100.2")
+put(blk["peers"][0]["pwd"], "Bgp!Peer")
+
+def render(t):
+    before = len(told)
+    t._generate()
+    assert len(told) == before, told[before:]
+    return t.preview.get("1.0", "end")
+
+first = render(tab)
+for want in ("hostname sess-sw-01", "En4ble!Secret", "netops",
+             "10.9.30.1 255.255.254.0", "172.20.0.0 255.255.0.0 10.9.0.5",
+             "198.51.100.2", "Bgp!Peer", "name Staff", "10.255.0.9",
+             "interface GigabitEthernet1/0/2"):
+    assert want in first, (want, first)
+state = tab.session_state()
+assert json.loads(json.dumps(state)) == state, "state must be JSON-ready"
+assert state["model"] == MODEL and state["profile"] == PROFILE
+assert state["stack_size"] == 2 and state["step"] == 2
+assert len(state["port_assignments"]) == 3
+
+menu = app._file_menu
+def entry(label):
+    hits = [i for i in range(menu.index("end") + 1)
+            if menu.type(i) == "command"
+            and menu.entrycget(i, "label") == label]
+    assert len(hits) == 1, (label, hits)
+    return hits[0]
+save_i, open_i = entry("Save session..."), entry("Open session...")
+
+# Saving warns about clear-text passwords first; "No" writes nothing.
+path = os.path.join(tmp.name, "sess-sw-01_session.json")
+save_to[0] = path
+answer[0] = False
+menu.invoke(save_i)
+assert len(asked) == 1 and "clear text" in asked[0][1], asked
+assert "password" in asked[0][1]
+assert not os.path.exists(path)
+answer[0] = True
+menu.invoke(save_i)
+assert os.listdir(tmp.name).count("sess-sw-01_session.json") == 1
+assert not os.path.exists(path + ".part")
+assert told[-1][0] == "Session Saved" and "clear text" in told[-1][2], told
+with open(path, encoding="utf-8") as f:
+    raw = f.read()
+assert json.loads(raw) == state
+assert "En4ble!Secret" in raw and "Bgp!Peer" in raw
+# A cancelled file picker writes nothing either.
+save_to[0] = ""
+assert app._save_session() is None
+
+# As after a restart: a rebuilt app with an empty wizard opens the file.
+app._rebuild_tabs()
+tab = app.gen_tab
+assert tab.session_state()["model"] == ""
+open_from[0] = ""
+assert app._open_session() is False
+open_from[0] = path
+before = len(told)
+menu.invoke(open_i)
+assert len(told) == before, told[before:]
+assert tab.current_step == 2
+assert tab.preview.get("1.0", "end").strip() == ""
+assert tab.session_state() == state, (tab.session_state(), state)
+assert render(tab) == first
+
+# Over a wizard that already holds other values: all of them replaced.
+def scribble(t):
+    put(t.hostname, "other-sw")
+    put(t.gateway, "192.0.2.1")
+    t._add_sw_user({"name": "extra", "password": "x", "privilege": 1})
+    t._add_l3_static({"prefix": "192.0.2.0", "mask": "255.255.255.0",
+                      "next_hop": "192.0.2.9", "description": ""})
+    t._del_pa_row(t.pa_rows[0]["grid_row"])
+    put(t.bgp_inst_blocks[0]["peers"][0]["pwd"], "changed")
+    put(t.svi_ip_rows[0]["ip"], "192.0.2.33")
+    put(t.l3_gen_grids["loopback"].rows[0]["fields"]["ip"], "192.0.2.44")
+scribble(tab)
+assert tab.session_state() != state
+assert app._open_session() is True
+assert tab.session_state() == state
+assert render(tab) == first
+
+# The model or profile is gone: says which, changes nothing.
+def refused(expect, absent=()):
+    scribble(tab)
+    held = tab.session_state()
+    shown = tab.preview.get("1.0", "end")
+    before = len(told)
+    assert app._open_session() is False
+    assert len(told) == before + 1, told[before:]
+    title, kind, msg = told[-1]
+    assert (title, kind) == ("Open Session Error", "error"), told[-1]
+    for text in expect:
+        assert text in msg, (text, msg)
+    for text in absent:
+        assert text not in msg, (text, msg)
+    assert tab.session_state() == held, "a refused session changed the wizard"
+    assert tab.preview.get("1.0", "end") == shown
+    # put the wizard back for the next case
+    tab.apply_session(state)
+
+def write(name, data):
+    p = os.path.join(tmp.name, name)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(data if isinstance(data, str) else json.dumps(data))
+    return p
+
+open_from[0] = write("no-profile.json", dict(state, profile="Closed Site"))
+refused(["site profile 'Closed Site'", "Nothing was changed"],
+        absent=["switch model"])
+open_from[0] = write("no-model.json", dict(state, model="C-Retired"))
+refused(["switch model 'C-Retired'", "Nothing was changed"],
+        absent=["site profile"])
+open_from[0] = write("neither.json",
+                     dict(state, model="C-Retired", profile="Closed Site"))
+refused(["switch model 'C-Retired'", "site profile 'Closed Site'"])
+
+# A file cut short partway through a write, and files that aren't
+# sessions (an old or foreign JSON file, one from a newer version).
+open_from[0] = write("cut.json", raw[:len(raw) // 2])
+refused(["Could not read", "Nothing was changed"])
+open_from[0] = write("model.json", {"provision": "c9300-24p"})
+refused(["not a NetForge session"])
+open_from[0] = write("list.json", [1, 2, 3])
+refused(["not a NetForge session"])
+open_from[0] = write("newer.json", dict(state, netforge_session=99))
+refused(["newer version"])
+open_from[0] = os.path.join(tmp.name, "gone.json")
+refused(["Could not read"])
+
+# A session saved before Step 3 held anything (an older, shorter file)
+# still opens: missing parts load as blank.
+open_from[0] = write("short.json", {
+    "netforge_session": 1, "model": MODEL, "profile": PROFILE})
+assert app._open_session() is True
+assert tab.hostname.get() == "" and tab.current_step == 1
+assert tab.pa_rows == []
+
+# Settings that changed since the save load with a note, not silently.
+app.models[MODEL]["stack_members"] = 3
+del app.roles["Sess Access"]
+open_from[0] = path
+assert app._open_session() is True
+title, kind, msg = told[-1]
+assert (title, kind) == ("Session Opened", "warning"), told[-1]
+assert "stack size of 2" in msg and "Sess Access" in msg, msg
+assert tab.hostname.get() == "sess-sw-01"
+
+root.destroy()
+tmp.cleanup()
+print("SESSION_OK")
+"""
+
+
 class TestAppSmoke(unittest.TestCase):
     def test_app_builds_all_tabs(self):
         proc = subprocess.run(
@@ -861,6 +1158,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"partial export/import failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("PARTIAL_OK", proc.stdout)
+
+    def test_session_round_trips_a_filled_in_l3_wizard_through_a_file(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _SESSION],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"session save/open failed\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("SESSION_OK", proc.stdout)
 
 
 if __name__ == "__main__":

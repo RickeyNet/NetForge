@@ -37,6 +37,33 @@ from netforge.ui.theme import C
 from netforge.ui.widgets import PanedWindow, ScrollFrame
 from netforge.validate import validate_switch_config
 
+SESSION_VERSION = 1
+
+
+class SessionError(ValueError):
+    """A saved session that can't be opened; the message says why."""
+
+
+def _set_entry(widget, value):
+    """Replace the text of an Entry with *value*."""
+    widget.delete(0, "end")
+    if value:
+        widget.insert(0, value)
+
+
+def _text(value):
+    """A saved value as text; anything that isn't text or a number is blank."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    return str(value)
+
+
+def _dicts(value):
+    """A saved list as a list of its dict items only."""
+    return [v for v in value if isinstance(v, dict)] \
+        if isinstance(value, list) else []
+
+
 def _read_config_file(path):
     """Text of a saved config. Tolerates a byte-order mark and files that
     aren't UTF-8 (an old capture saved by another tool)."""
@@ -1374,6 +1401,245 @@ class GenerateTab(ttk.Frame):
             for blk in self.bgp_inst_blocks
         ]
         return sw
+
+    # ------------------------------------------------------------ session
+    def session_state(self):
+        """The whole wizard state as a JSON-ready dict: model, stack size,
+        profile, every Step 2 row and every Step 3 field exactly as typed.
+        Passwords are included in clear text."""
+        mn = self.model_cb.get()
+        model = self.app.models.get(mn) or {}
+        switch = {
+            "hostname":         self.hostname.get(),
+            "enable_secret":    self.secret.get(),
+            "users": [{"name": r["name"].get(), "password": r["pw"].get(),
+                       "privilege": r["priv"].get()}
+                      for r in self.sw_user_rows],
+            "domain_name":      self.domain.get(),
+            "mgmt_ip":          self.mgmt_ip.get(),
+            "mgmt_mask":        self.mgmt_mask.get(),
+            "default_gateway":  self.gateway.get(),
+            "work_order":       self.work_order.get(),
+            "oob_ip":           self.oob_ip.get(),
+            "oob_mask":         self.oob_mask.get(),
+            "vlan_definitions": self.sw_vlans_text.get("1.0", "end-1c"),
+            "router_id":        self.router_id.get(),
+            # One list per L3 grid, a dict of the typed fields per row.
+            "l3": {kind: [{f: w.get() for f, w in grid._iter_fields(row)}
+                          for row in grid.rows]
+                   for kind, grid in self.l3_gen_grids.items()},
+            "routed_iface_ips": [
+                {"interface": r["iface_name"], "ip": r["ip"].get(),
+                 "mask": r["mask"].get()} for r in self.l3_ip_rows],
+            "svis": [
+                {"vlan": (r["vlan"].get() if r.get("editable")
+                          else r["vlan"]),
+                 "description": r["desc"].get(), "ip": r["ip"].get(),
+                 "mask": r["mask"].get()} for r in self.svi_ip_rows],
+            "static_routes": [
+                {"prefix": r["prefix"].get(), "mask": r["mask"].get(),
+                 "next_hop": r["nh"].get(), "description": r["desc"].get()}
+                for r in self.l3_static_rows],
+            "bgp_instances": [
+                {"local_asn":    blk["local_asn"],
+                 "isp_gateway":  blk["isp_gateway"].get(),
+                 "user_network": blk["user_network"].get(),
+                 "user_mask":    blk["user_mask"].get(),
+                 "circuit_id":   blk["circuit_id"].get(),
+                 "peers": [{"peer_asn": r["asn_text"],
+                            "description": r["desc_text"],
+                            "ip": r["ip"].get(),
+                            "password": r["pwd"].get()}
+                           for r in blk["peers"]]}
+                for blk in self.bgp_inst_blocks],
+        }
+        return {
+            "netforge_session": SESSION_VERSION,
+            "model":        mn,
+            "stack_size":   model.get("stack_members", 1) if mn else None,
+            "profile":      self.profile_cb.get(),
+            "step":         self.current_step,
+            "port_display": self.pa_display_cb.get(),
+            "port_assignments": [
+                {"interfaces": r["iface"].get(), "role": r["role"].get(),
+                 "description": r["desc"].get()} for r in self.pa_rows],
+            "switch": switch,
+        }
+
+    def apply_session(self, state):
+        """Load a dict made by session_state() into the wizard.
+
+        Raises SessionError, having changed nothing, when *state* isn't a
+        session this version can read or names a model or profile that no
+        longer exists. Returns a list of notes for the person: things that
+        loaded but no longer match the current settings."""
+        if not isinstance(state, dict) or "netforge_session" not in state:
+            raise SessionError("This is not a NetForge session file.")
+        version = state.get("netforge_session")
+        if isinstance(version, bool) or not isinstance(version, int) \
+                or version < 1:
+            raise SessionError("This is not a NetForge session file.")
+        if version > SESSION_VERSION:
+            raise SessionError(
+                "This session was saved by a newer version of NetForge "
+                "and can't be opened here.")
+        mn, pn = state.get("model"), state.get("profile")
+        if not isinstance(mn, str) or not isinstance(pn, str) \
+                or not isinstance(state.get("switch", {}), dict):
+            raise SessionError("This session file is damaged.")
+        missing = []
+        if mn and mn not in self.app.models:
+            missing.append(f"switch model '{mn}'")
+        if pn and pn not in self.app.profiles:
+            missing.append(f"site profile '{pn}'")
+        if missing:
+            raise SessionError(
+                "This session can't be opened because it uses settings "
+                "that no longer exist:\n- " + "\n- ".join(missing)
+                + "\n\nNothing was changed.")
+
+        sw = state.get("switch") or {}
+        notes = []
+
+        # Start from an empty wizard so nothing typed earlier leaks in.
+        for grid in self.l3_gen_grids.values():
+            grid.clear()
+        self._clear_l3_ip_rows()
+        self._clear_svi_ip_rows()
+        self._clear_l3_statics()
+        self._clear_bgp_inst_blocks()
+        self._clear_sw_users()
+        self._clear_pa_rows()
+        for w in (self.hostname, self.secret, self.domain, self.mgmt_ip,
+                  self.mgmt_mask, self.gateway, self.work_order,
+                  self.oob_ip, self.oob_mask, self.router_id):
+            w.delete(0, "end")
+        self.sw_vlans_text.delete("1.0", "end")
+        self._last_synced_gateway = ""
+        self._step3_back()          # empties the preview
+        self.model_cb.set(mn)
+        self.profile_cb.set(pn)
+        if state.get("port_display") in ("Range", "Individual Ports"):
+            self.pa_display_cb.set(state["port_display"])
+        if not mn or not pn:
+            # Saved on Step 1, before both were chosen.
+            self._show_step(0)
+            return notes
+
+        model = self.app.models[mn]
+        profile = self.app.profiles[pn]
+        saved_stack = state.get("stack_size")
+        now_stack = model.get("stack_members", 1)
+        if isinstance(saved_stack, int) and saved_stack != now_stack:
+            notes.append(
+                f"Model '{mn}' had a stack size of {saved_stack} when this "
+                f"session was saved and has {now_stack} now. Check the "
+                "port assignments.")
+
+        # Lay the wizard out for this model and profile, then replace the
+        # seeded values with the saved ones.
+        self._step1_next()
+        self._clear_pa_rows()
+        gone_roles = []
+        for pa in _dicts(state.get("port_assignments")):
+            role = _text(pa.get("role"))
+            if role and role != "unassigned" and role not in self.app.roles \
+                    and role not in gone_roles:
+                gone_roles.append(role)
+            self._add_pa_row({"interfaces": _text(pa.get("interfaces")),
+                              "role": role,
+                              "description": _text(pa.get("description"))})
+        if gone_roles:
+            notes.append(
+                "These interface roles no longer exist; pick another role "
+                "for their ports: " + ", ".join(gone_roles))
+
+        _set_entry(self.hostname, _text(sw.get("hostname")))
+        _set_entry(self.secret, _text(sw.get("enable_secret")))
+        _set_entry(self.domain, _text(sw.get("domain_name")))
+        _set_entry(self.mgmt_ip, _text(sw.get("mgmt_ip")))
+        _set_entry(self.mgmt_mask, _text(sw.get("mgmt_mask")))
+        _set_entry(self.gateway, _text(sw.get("default_gateway")))
+        _set_entry(self.work_order, _text(sw.get("work_order")))
+        _set_entry(self.router_id, _text(sw.get("router_id")))
+        if self.oob_frame.winfo_manager():
+            _set_entry(self.oob_ip, _text(sw.get("oob_ip")))
+            _set_entry(self.oob_mask, _text(sw.get("oob_mask")))
+        if profile.get("allow_per_switch_vlans"):
+            self.sw_vlans_text.delete("1.0", "end")
+            self.sw_vlans_text.insert(
+                "1.0", _text(sw.get("vlan_definitions")))
+            _trigger_autosize(self.sw_vlans_text)
+        self._clear_sw_users()
+        for u in _dicts(sw.get("users")):
+            self._add_sw_user({"name": _text(u.get("name")),
+                               "password": _text(u.get("password")),
+                               "privilege": _text(u.get("privilege"))})
+
+        # Rebuild the L3 sections against the restored Step 2 rows (the
+        # routed-interface grid follows them), then fill in each grid.
+        self._last_synced_gateway = self.gateway.get().strip()
+        self._apply_l3_visibility(profile)
+        changed = False
+        saved_l3 = sw.get("l3") if isinstance(sw.get("l3"), dict) else {}
+        for kind, grid in self.l3_gen_grids.items():
+            rows = _dicts(saved_l3.get(kind))
+            changed |= len(rows) != len(grid.rows)
+            for row, saved in zip(grid.rows, rows):
+                for field, w in grid._iter_fields(row):
+                    if field in saved:
+                        _set_entry(w, _text(saved[field]))
+        by_iface = {_text(r.get("interface")): r
+                    for r in _dicts(sw.get("routed_iface_ips"))}
+        changed |= set(by_iface) != {r["iface_name"]
+                                     for r in self.l3_ip_rows}
+        for r in self.l3_ip_rows:
+            saved = by_iface.get(r["iface_name"])
+            if saved:
+                _set_entry(r["ip"], _text(saved.get("ip")))
+                _set_entry(r["mask"], _text(saved.get("mask")))
+        svis = _dicts(sw.get("svis"))
+        changed |= len(svis) != len(self.svi_ip_rows)
+        for r, saved in zip(self.svi_ip_rows, svis):
+            if r.get("editable"):
+                _set_entry(r["vlan"], _text(saved.get("vlan")))
+            elif _text(saved.get("vlan")) != r["vlan"]:
+                changed = True
+            _set_entry(r["desc"], _text(saved.get("description")))
+            _set_entry(r["ip"], _text(saved.get("ip")))
+            _set_entry(r["mask"], _text(saved.get("mask")))
+        self._clear_l3_statics()
+        if profile.get("layer3"):
+            for sr in _dicts(sw.get("static_routes")):
+                self._add_l3_static({k: _text(sr.get(k)) for k in
+                                     ("prefix", "mask", "next_hop",
+                                      "description")})
+        saved_bgp = _dicts(sw.get("bgp_instances"))
+        by_asn = {_text(b.get("local_asn")): b for b in saved_bgp}
+        changed |= sorted(by_asn) != sorted(
+            blk["local_asn"] for blk in self.bgp_inst_blocks)
+        for blk in self.bgp_inst_blocks:
+            saved = by_asn.get(blk["local_asn"])
+            if not saved:
+                continue
+            for key in ("isp_gateway", "user_network", "user_mask",
+                        "circuit_id"):
+                _set_entry(blk[key], _text(saved.get(key)))
+            peers = _dicts(saved.get("peers"))
+            changed |= len(peers) != len(blk["peers"])
+            for peer, sp in zip(blk["peers"], peers):
+                _set_entry(peer["ip"], _text(sp.get("ip")))
+                _set_entry(peer["pwd"], _text(sp.get("password")))
+        if changed:
+            notes.append(
+                f"Site profile '{pn}' has changed since this session was "
+                "saved, so some Layer 3 values could not be restored. "
+                "Check Step 3.")
+        self._refresh_static_preview()
+
+        step = state.get("step")
+        self._show_step(step if step in (0, 1, 2) else 1)
+        return notes
 
     def _get_pa_list(self):
         """Collect port assignments from step-2 rows (skip empty roles)."""
