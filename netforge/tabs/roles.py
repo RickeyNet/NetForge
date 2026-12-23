@@ -10,6 +10,7 @@ from netforge.data.storage import save_json
 from netforge.ui.helpers import (
     _ask,
     _attach_context_menu,
+    _button_rows,
     _copy_name,
     _dialog,
     _field,
@@ -49,15 +50,15 @@ class RolesTab(ttk.Frame):
         _attach_context_menu(self.search.entry)
         self.lb = _CheckList(left, on_click=self._on_select)
         self.lb.pack(fill="both", expand=True, padx=4, pady=4)
-        bf = ttk.Frame(left); bf.pack(fill="x", padx=4, pady=4)
-        ttk.Button(bf, text="New",        command=self._new).pack(side="left", padx=2)
-        ttk.Button(bf, text="Duplicate",  command=self._duplicate).pack(side="left", padx=2)
-        ttk.Button(bf, text="Export...",  command=self._export).pack(side="left", padx=2)
-        ttk.Button(bf, text="Import...",  command=self._import).pack(side="left", padx=2)
-        ttk.Button(bf, text="Select All", command=self.lb.select_all).pack(side="left", padx=2)
-        ttk.Button(bf, text="Hide",       command=self._toggle_hide).pack(side="left", padx=2)
-        ttk.Button(bf, text="Delete",     command=self._delete,
-                   style="Del.TButton").pack(side="left", padx=2)
+        _button_rows(left, [
+            ("New",        self._new),
+            ("Duplicate",  self._duplicate),
+            ("Export...",  self._export),
+            ("Import...",  self._import),
+            ("Select All", self.lb.select_all),
+            ("Hide",       self._toggle_hide),
+            ("Delete",     self._delete, "Del.TButton"),
+        ]).pack(fill="x", padx=4, pady=4)
 
         # -- right: edit --
         right = ScrollFrame(paned); paned.add(right, weight=1)

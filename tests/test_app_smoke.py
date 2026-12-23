@@ -1622,6 +1622,40 @@ root.destroy()
 print("INLINE_OK")
 """
 
+# The buttons under the Models, Roles and Profiles lists must not set a pane
+# width that squeezes the edit form beside the list.
+_LIST_BUTTONS = r"""
+import sys
+import tkinter as tk
+try:
+    root = tk.Tk()
+except tk.TclError:
+    sys.exit(99)
+root.withdraw()
+from netforge.app import App
+app = App(root)
+root.update_idletasks()
+
+def buttons(w):
+    found = [w] if w.winfo_class() == "TButton" else []
+    for child in w.winfo_children():
+        found += buttons(child)
+    return found
+
+smallest = root.minsize()[0]
+for tab in (app.models_tab, app.roles_tab, app.profiles_tab):
+    left = root.nametowidget(str(tab.winfo_children()[0].panes()[0]))
+    row = [b for b in buttons(left) if b.master is not tab.search]
+    assert [b.cget("text") for b in row] == [
+        "New", "Duplicate", "Export...", "Import...", "Select All", "Hide",
+        "Delete"], [b.cget("text") for b in row]
+    need = left.winfo_reqwidth()
+    assert need <= smallest * 0.6, (
+        f"{tab}: list pane wants {need}px of a {smallest}px window")
+root.destroy()
+print("LIST_BUTTONS_OK")
+"""
+
 
 class TestAppSmoke(unittest.TestCase):
     def test_app_builds_all_tabs(self):
@@ -1635,6 +1669,18 @@ class TestAppSmoke(unittest.TestCase):
             msg=f"smoke build failed\nSTDOUT:\n{proc.stdout}\n"
                 f"STDERR:\n{proc.stderr}")
         self.assertIn("SMOKE_OK", proc.stdout)
+
+    def test_list_buttons_leave_room_for_the_edit_form(self):
+        proc = subprocess.run(
+            [sys.executable, "-c", _LIST_BUTTONS],
+            cwd=_REPO_ROOT, capture_output=True, text=True)
+        if proc.returncode == _SKIP_CODE:
+            self.skipTest("Tk unavailable (no display)")
+        self.assertEqual(
+            proc.returncode, 0,
+            msg=f"list buttons too wide\nSTDOUT:\n{proc.stdout}\n"
+                f"STDERR:\n{proc.stderr}")
+        self.assertIn("LIST_BUTTONS_OK", proc.stdout)
 
     def test_batch_dialog_runs_a_two_row_csv(self):
         proc = subprocess.run(

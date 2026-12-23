@@ -86,6 +86,21 @@ def _field(parent, label, default="", width=35):
     return e
 
 
+def _button_rows(parent, buttons, columns=4):
+    """Lay *buttons*, a list of (text, command[, style]), out in rows of
+    *columns* equal cells.  One long row would set the width of the pane
+    it sits in and squeeze whatever is beside it."""
+    f = ttk.Frame(parent)
+    for i, (text, command, *style) in enumerate(buttons):
+        ttk.Button(f, text=text, command=command,
+                   style=style[0] if style else "TButton"
+                   ).grid(row=i // columns, column=i % columns,
+                          sticky="nsew", padx=2, pady=2)
+    for col in range(columns):
+        f.columnconfigure(col, weight=1, uniform="buttons")
+    return f
+
+
 def _textarea(parent, label, default="", h=5):
     f = ttk.Frame(parent); f.pack(fill="x", padx=5, pady=2)
     if label:
