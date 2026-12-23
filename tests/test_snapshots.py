@@ -271,5 +271,52 @@ class TestRestore(SnapshotTestCase):
         self.assertEqual(self.read("models.json")["tag"], "current")
 
 
+    def test_entry_that_unpacks_too_large_is_refused(self):
+        # A small ZIP whose one file unpacks to more than the limit.
+        self.write_all("current")
+        os.makedirs(self.snap_dir())
+        name = f"snapshot-{T0:%Y%m%d-%H%M%S-%f}.zip"
+        path = os.path.join(self.snap_dir(), name)
+        big = b"[" + b" " * snapshots.MAX_ENTRY_BYTES + b"]"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("models.json", big)
+        self.assertLess(os.path.getsize(path), 1024 * 1024)
+        with self.assertRaises(snapshots.SnapshotError) as caught:
+            snapshots.restore_snapshot(name)
+        self.assertIn("too large", str(caught.exception))
+        self.assert_refused(name)
+
+    def test_size_limit_is_checked_before_any_entry_is_read(self):
+        self.write_all("current")
+        name = self.make_zip({"models.json": "[1, 2, 3]"})
+        orig_limit, orig_open = snapshots.MAX_ENTRY_BYTES, zipfile.ZipFile.open
+        opened = []
+
+        def spy(zf, *args, **kwargs):
+            opened.append(args)
+            return orig_open(zf, *args, **kwargs)
+
+        snapshots.MAX_ENTRY_BYTES = 8
+        zipfile.ZipFile.open = spy
+        try:
+            self.assert_refused(name)
+        finally:
+            snapshots.MAX_ENTRY_BYTES = orig_limit
+            zipfile.ZipFile.open = orig_open
+        self.assertEqual(opened, [])
+
+    def test_entry_exactly_at_the_size_limit_is_restored(self):
+        self.write_all("current")
+        name = self.make_zip({"models.json": "[1, 2, 3]"})
+        orig_limit = snapshots.MAX_ENTRY_BYTES
+        snapshots.MAX_ENTRY_BYTES = len("[1, 2, 3]")
+        try:
+            result = snapshots.restore_snapshot(name)
+        finally:
+            snapshots.MAX_ENTRY_BYTES = orig_limit
+        self.assertEqual(result["restored"], ["models.json"])
+        self.assertEqual(self.read("models.json"), [1, 2, 3])
+
+
 if __name__ == "__main__":
     unittest.main()

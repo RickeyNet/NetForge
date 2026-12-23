@@ -22,6 +22,10 @@ SNAPSHOT_FILES = (
 )
 SNAPSHOT_DIRNAME = "snapshots"
 MAX_SNAPSHOTS = 20
+# The most one settings file in a snapshot may unpack to. Real settings
+# files are a few kilobytes; a ZIP can claim to hold far more than its own
+# size, and restore reads each file into memory.
+MAX_ENTRY_BYTES = 32 * 1024 * 1024
 
 _STAMP = "%Y%m%d-%H%M%S-%f"
 _NAME_RE = re.compile(r"^snapshot-(\d{8}-\d{6}-\d{6})\.zip$")
@@ -147,7 +151,23 @@ def _read_snapshot(path):
                 raise SnapshotError("Snapshot lists the same file twice.")
             if not names:
                 raise SnapshotError("Snapshot is empty.")
-            contents = {n: zf.read(n) for n in names}
+            for info in zf.infolist():
+                if info.file_size > MAX_ENTRY_BYTES:
+                    raise SnapshotError(
+                        f"Snapshot file {info.filename} is too large to "
+                        f"restore ({info.file_size:,} bytes; the limit is "
+                        f"{MAX_ENTRY_BYTES:,}).")
+            contents = {}
+            for n in names:
+                # Read at most one byte past the limit, in case the size
+                # the ZIP declares is not the size it unpacks to.
+                with zf.open(n) as f:
+                    raw = f.read(MAX_ENTRY_BYTES + 1)
+                if len(raw) > MAX_ENTRY_BYTES:
+                    raise SnapshotError(
+                        f"Snapshot file {n} is too large to restore "
+                        f"(the limit is {MAX_ENTRY_BYTES:,} bytes).")
+                contents[n] = raw
     except SnapshotError:
         raise
     except (zipfile.BadZipFile, OSError, EOFError, ValueError,
