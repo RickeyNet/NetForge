@@ -1451,6 +1451,30 @@ assert app._open_session() is True
 assert tab.hostname.get() == "" and tab.current_step == 1
 assert tab.pa_rows == []
 
+# An unexpected error partway through loading (here a site profile with a
+# damaged port list) is reported once, saying the wizard may be incomplete.
+tab.apply_session(state)          # a full wizard, so there is work to lose
+good_ports = app.profiles[PROFILE]["port_assignments"]
+app.profiles[PROFILE]["port_assignments"] = ["not a port entry"]
+scribble(tab)
+app.nb.select(app.nb.tabs()[-1])
+assert app.nb.select() != str(tab)
+open_from[0] = path
+before = len(told)
+assert app._open_session() is False
+assert len(told) == before + 1, told[before:]
+title, kind, msg = told[-1]
+assert (title, kind) == ("Open Session Error", "error"), told[-1]
+assert "AttributeError" in msg and "may be incomplete" in msg, msg
+assert "Nothing was changed" not in msg, msg
+assert app.nb.select() == str(tab), "the half-loaded wizard isn't shown"
+with open(path, encoding="utf-8") as f:
+    assert f.read() == raw, "the session file was changed"
+# Once the cause is gone, the same file opens in full.
+app.profiles[PROFILE]["port_assignments"] = good_ports
+assert app._open_session() is True
+assert tab.session_state() == state
+
 # Settings that changed since the save load with a note, not silently.
 app.models[MODEL]["stack_members"] = 3
 del app.roles["Sess Access"]

@@ -373,6 +373,19 @@ class App:
         except SessionError as exc:
             _dialog("Open Session Error", str(exc), "error")
             return False
+        except Exception as exc:
+            # Not a refusal: the wizard had already been cleared and may be
+            # only partly filled in, so show it and say so.
+            self.nb.select(self.gen_tab)
+            _dialog("Open Session Error",
+                    "Something went wrong while opening this session:\n"
+                    f"{type(exc).__name__}: {exc}\n\n"
+                    "The Generator wizard may be incomplete: what was "
+                    "entered before has been cleared, and only part of the "
+                    "session may have loaded. The session file was not "
+                    "changed. Open a session again or re-enter the values "
+                    "before generating.", "error")
+            return False
         self.nb.select(self.gen_tab)
         if notes:
             _dialog("Session Opened",
