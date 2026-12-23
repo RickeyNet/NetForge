@@ -9,6 +9,7 @@ import zipfile
 from tkinter import filedialog, ttk
 from typing import Any
 
+from netforge.data import snapshots
 from netforge.data.base_settings import load_base_settings, resolve_base
 from netforge.data.storage import (
     DATA_DIR,
@@ -25,13 +26,17 @@ from netforge.tabs import (
     ProfilesTab,
     RolesTab,
 )
+from netforge.tabs.generate import SessionError
+from netforge.ui.batch_dialog import _BatchDialog
 from netforge.ui.helpers import _ask, _dialog
+from netforge.ui.snapshots_dialog import _SnapshotsDialog
 from netforge.ui.theme import (
     C,
     THEMES,
     _load_theme,
     _save_theme,
     apply_theme,
+    theme_colors,
 )
 from netforge.ui.theme_editor import _ThemeEditorDialog
 from netforge.ui.win_theme import _apply_icon
@@ -73,10 +78,23 @@ class App:
         file_mb = tk.Menubutton(self.menubar_frame, text="File", **menu_kw)
         file_mb.pack(side="left")
         file_menu = tk.Menu(file_mb, **drop_kw)
+        self._file_menu = file_menu
+        self._batch_dialog = None
+        self._snapshots_dialog = None
         file_menu.add_command(label="Export Settings...",
                               command=self._export_settings)
         file_menu.add_command(label="Import Settings...",
                               command=self._import_settings)
+        file_menu.add_command(label="Snapshots...",
+                              command=self._open_snapshots_dialog)
+        file_menu.add_separator()
+        file_menu.add_command(label="Save session...",
+                              command=self._save_session)
+        file_menu.add_command(label="Open session...",
+                              command=self._open_session)
+        file_menu.add_separator()
+        file_menu.add_command(label="Batch from CSV...",
+                              command=self._open_batch_dialog)
         file_menu.add_separator()
         self._recent_profiles_menu = tk.Menu(file_menu, **drop_kw)
         self._recent_zips_menu     = tk.Menu(file_menu, **drop_kw)
@@ -287,6 +305,123 @@ class App:
             pass
         return "break"
 
+    # ---- batch generation ----
+    def _open_batch_dialog(self):
+        """Open the Batch from CSV dialog and return it."""
+        self._batch_dialog = _BatchDialog(self)
+        return self._batch_dialog
+
+    # ---- generation sessions ----
+    def _save_session(self):
+        """Write the Generator wizard's state to a file the person picks.
+        Returns the path, or None when cancelled or failed."""
+        if not _ask(
+                "Save Session",
+                "A session file holds everything entered in the Generator "
+                "wizard, including the enable secret, local user passwords "
+                "and BGP peer passwords, in clear text.\n\n"
+                "Store and share it accordingly. Continue?"):
+            return None
+        state = self.gen_tab.session_state()
+        name = (state["switch"]["hostname"].strip() or "switch") + "_session"
+        for ch in '<>:"/\\|?*':
+            name = name.replace(ch, "_")
+        path = filedialog.asksaveasfilename(
+            title="Save session (passwords are stored in clear text)",
+            defaultextension=".json",
+            initialfile=name + ".json",
+            filetypes=[("NetForge session", "*.json"), ("All", "*.*")])
+        if not path:
+            return None
+        # Write beside the target and swap it in, so a crash partway
+        # through never leaves a half-written session behind.
+        part = path + ".part"
+        try:
+            with open(part, "w", encoding="utf-8") as f:
+                json.dump(state, f, indent=2)
+            os.replace(part, path)
+        except Exception as exc:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            _dialog("Save Session Error", str(exc), "error")
+            return None
+        _dialog("Session Saved",
+                f"Session saved to:\n{path}\n\n"
+                "It contains passwords in clear text.")
+        return path
+
+    def _open_session(self):
+        """Load a saved session file into the Generator wizard. Returns
+        True when it was loaded."""
+        path = filedialog.askopenfilename(
+            title="Open session",
+            filetypes=[("NetForge session", "*.json"), ("All", "*.*")])
+        if not path:
+            return False
+        try:
+            with open(path, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError) as exc:
+            _dialog("Open Session Error",
+                    f"Could not read this session file:\n{exc}\n\n"
+                    "Nothing was changed.", "error")
+            return False
+        try:
+            notes = self.gen_tab.apply_session(state)
+        except SessionError as exc:
+            _dialog("Open Session Error", str(exc), "error")
+            return False
+        except Exception as exc:
+            # Not a refusal: the wizard had already been cleared and may be
+            # only partly filled in, so show it and say so.
+            self.nb.select(self.gen_tab)
+            _dialog("Open Session Error",
+                    "Something went wrong while opening this session:\n"
+                    f"{type(exc).__name__}: {exc}\n\n"
+                    "The Generator wizard may be incomplete: what was "
+                    "entered before has been cleared, and only part of the "
+                    "session may have loaded. The session file was not "
+                    "changed. Open a session again or re-enter the values "
+                    "before generating.", "error")
+            return False
+        self.nb.select(self.gen_tab)
+        if notes:
+            _dialog("Session Opened",
+                    "The session was opened, with these notes:\n- "
+                    + "\n- ".join(notes), "warning")
+        return True
+
+    # ---- settings snapshots ----
+    def _open_snapshots_dialog(self):
+        """Open the Snapshots dialog and return it."""
+        self._snapshots_dialog = _SnapshotsDialog(self)
+        return self._snapshots_dialog
+
+    def _reload_settings(self):
+        """Re-read the settings files and rebuild every tab."""
+        self.models   = load_json("models.json",       {})
+        self.roles    = load_json("roles.json",         {})
+        self.profiles = load_json("profiles.json",      {})
+        self.base     = load_base_settings()
+        self._migrate_profile_credentials()
+        self._apply_saved_theme()
+        self._rebuild_tabs()
+
+    def _apply_saved_theme(self):
+        """Show the theme theme.json now names, as a fresh start would.
+
+        An import or a snapshot restore can replace theme.json, both the
+        chosen theme and the custom themes in the Theme menu.
+        """
+        C.update(THEMES["default"])
+        _load_theme()
+        self._theme_var.set(self._current_theme_id())
+        apply_theme(self.root)
+        self._refresh_menubar_colors()
+        self._build_theme_menu()
+
     # ---- export / import settings ----
     _SETTINGS_FILES = [
         "models.json", "roles.json", "profiles.json", "base_settings.json",
@@ -341,6 +476,17 @@ class App:
                         "Continue?"):
                     return
                 os.makedirs(DATA_DIR, exist_ok=True)
+                # Keep a way back: snapshot the current settings before
+                # the first file is overwritten. No snapshot, no import.
+                try:
+                    snapshots.create_snapshot()
+                except OSError as exc:
+                    _dialog(
+                        "Import Error",
+                        "Could not save a snapshot of your current "
+                        f"settings, so nothing was imported.\n\n{exc}",
+                        "error")
+                    return
                 # Do not trust zf.extract() with archive-supplied paths
                 # (Zip Slip). Read each member and write it ourselves to a
                 # path built from a known-good basename inside DATA_DIR.
@@ -371,12 +517,7 @@ class App:
 
         self._push_recent("zips", path)
         # reload data and refresh all tabs
-        self.models   = load_json("models.json",       {})
-        self.roles    = load_json("roles.json",         {})
-        self.profiles = load_json("profiles.json",      {})
-        self.base     = load_base_settings()
-        self._migrate_profile_credentials()
-        self._rebuild_tabs()
+        self._reload_settings()
         _dialog("Imported",
                 "Settings imported successfully.\nAll tabs have been refreshed.")
 
@@ -626,7 +767,7 @@ class App:
                  **load_json("theme.json", {}).get("custom_themes", {})}
         if tid not in all_t:
             return
-        C.update(all_t[tid])
+        C.update(theme_colors(all_t[tid]))
         _save_theme(tid)
         self._theme_var.set(tid)
         apply_theme(self.root)

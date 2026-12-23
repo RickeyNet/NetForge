@@ -1,5 +1,6 @@
 """Generate Config wizard tab."""
 
+import os
 import re
 
 import tkinter as tk
@@ -10,7 +11,10 @@ from netforge.data.base_settings import resolve_base
 from netforge.data.iface import expand_port_groups_for_stack, expand_range_iface
 from netforge.render import _normalize_l3_sections, _vlan_id_remap, render_config_sections
 from netforge.render.l3 import _find_routed_mgmt_entry, _profile_has_ospf
+from netforge.diff import diff_configs
 from netforge.serial_push import _SerialPushDialog
+from netforge.summary import dry_run_summary, format_summary
+from netforge.ui.diff_dialog import _DiffDialog
 from netforge.ui.filename_template import apply_filename_template
 from netforge.ui.helpers import (
     _ask,
@@ -32,7 +36,45 @@ from netforge.ui.l3_grid import (
 )
 from netforge.ui.theme import C
 from netforge.ui.widgets import PanedWindow, ScrollFrame
-from netforge.validate import validate_switch_config
+from netforge.validate import field_errors, validate_switch_config
+
+SESSION_VERSION = 1
+
+
+class SessionError(ValueError):
+    """A saved session that can't be opened; the message says why."""
+
+
+def _set_entry(widget, value):
+    """Replace the text of an Entry with *value*."""
+    widget.delete(0, "end")
+    if value:
+        widget.insert(0, value)
+
+
+def _text(value):
+    """A saved value as text; anything that isn't text or a number is blank."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    return str(value)
+
+
+def _dicts(value):
+    """A saved list as a list of its dict items only."""
+    return [v for v in value if isinstance(v, dict)] \
+        if isinstance(value, list) else []
+
+
+def _read_config_file(path):
+    """Text of a saved config. Tolerates a byte-order mark and files that
+    aren't UTF-8 (an old capture saved by another tool)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
 
 class GenerateTab(ttk.Frame):
     """Three-step wizard: Model & Site -> Port Assignments -> Switch Details."""
@@ -52,10 +94,12 @@ class GenerateTab(ttk.Frame):
         self.pa_rows = []          # port-assignment rows in step 2
         self._sections = {}        # populated after each generate
         self._save_path = None     # file the current config was last saved to
+        self._diff_dialog = None   # the last "Compare with file..." dialog
         self.l3_ip_rows = []       # routed-interface IP rows in step 3
         self.l3_gen_grids = {}
         self.l3_static_rows = []   # static-route rows in step 3
         self._last_synced_gateway = ""  # tracks auto-fill source for BGP fields
+        self._watched = {}         # step 3 entry -> its inline format check
         self._build()
 
     # ------------------------------------------------------------------ build
@@ -115,6 +159,9 @@ class GenerateTab(ttk.Frame):
         self.current_step = n
         self.step_frames[n].pack(fill="both", expand=True)
         self._update_indicator()
+        if n == 2:
+            self._check_all_fields()
+            self._refresh_summary()
 
     # ============================================================ Step 1
     def _build_step1(self):
@@ -237,6 +284,22 @@ class GenerateTab(ttk.Frame):
                    command=self._save).pack(side="left", padx=4)
         ttk.Button(nav, text="Push to Switch...",
                    command=self._push).pack(side="left", padx=4)
+        ttk.Button(nav, text="Compare with file...",
+                   command=self._compare).pack(side="left", padx=4)
+
+        # Dry-run summary - packed bottom after the nav row, so it sits
+        # directly above the Generate button and never scrolls away.
+        summary_lf = ttk.LabelFrame(frame, text="Before You Generate",
+                                    padding=5)
+        summary_lf.pack(side="bottom", fill="x", padx=10, pady=(4, 0))
+        self.summary_var = tk.StringVar()
+        self.summary_lbl = ttk.Label(summary_lf, textvariable=self.summary_var,
+                                     justify="left", anchor="w")
+        self.summary_lbl.pack(fill="x")
+        summary_lf.bind(
+            "<Configure>",
+            lambda e: self.summary_lbl.configure(
+                wraplength=max(200, e.width - 20)))
 
         paned = PanedWindow(frame, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=5, pady=5)
@@ -285,6 +348,9 @@ class GenerateTab(ttk.Frame):
         self.mgmt_mask   = _field(form, "Subnet Mask", "255.255.255.0")
         self.gateway     = _field(form, "Default Gateway")
         self.work_order  = _field(form, "Work Order #")
+        self._watch_field(self.mgmt_ip, "ip", "Management IP")
+        self._watch_field(self.mgmt_mask, "mask", "Subnet Mask")
+        self._watch_field(self.gateway, "ip", "Default Gateway")
         # Cache the label widget that sits next to each L3-aware entry so
         # we can rename it when an L3 profile is selected
         self._mgmt_ip_label  = cast(ttk.Label,
@@ -302,6 +368,8 @@ class GenerateTab(ttk.Frame):
                   style="Hint.TLabel").pack(anchor="w", padx=5, pady=(2, 0))
         self.oob_ip   = _field(self.oob_frame, "OOB IP Address")
         self.oob_mask = _field(self.oob_frame, "OOB Subnet Mask")
+        self._watch_field(self.oob_ip, "ip", "OOB IP Address")
+        self._watch_field(self.oob_mask, "mask", "OOB Subnet Mask")
 
         # Per-switch VLAN overrides - shown only when the selected profile
         # has `allow_per_switch_vlans` enabled. The text replaces the
@@ -346,6 +414,7 @@ class GenerateTab(ttk.Frame):
                                      padding=5)
         self.rid_lf.pack(fill="x", padx=5, pady=4)
         self.router_id = _field(self.rid_lf, "Router ID")
+        self._watch_field(self.router_id, "ip", "Router ID")
         ttk.Label(self.rid_lf, style="Hint.TLabel",
                   text="  Leave blank to default to the first loopback IP."
                   ).pack(anchor="w", padx=2, pady=(0, 2))
@@ -486,6 +555,105 @@ class GenerateTab(ttk.Frame):
         # form pane starts wide enough for the L3 grids to fit.
         self._step3_sash_set = False
         self._step3_paned.bind("<Configure>", self._step3_size_sash)
+
+    # -- inline format checks on Step 3's address / mask / VLAN fields --
+    def _watch_field(self, entry, kind, label):
+        """Check *entry* against validate.py's *kind* ('ip', 'mask' or
+        'vlan') each time focus leaves it, and whenever Step 3 is shown
+        (_check_all_fields). A bad value gets an error
+        border and a one-line reason beneath its row; both go as soon as
+        the value is valid or empty. Advisory only - Generate still runs
+        the full check and reports through its message box."""
+        if entry in self._watched:
+            return
+        # Follow the text itself, not key presses, so a paste, the
+        # right-click menu or a value the app fills in (an opened session,
+        # a profile's defaults) clears a stale marker as well.
+        var = tk.StringVar(value=entry.get())
+        entry.configure(textvariable=var)
+        self._watched[entry] = {"kind": kind, "label": label, "msg": None,
+                                "var": var}
+        var.trace_add(
+            "write", lambda *_a, w=entry: self._check_field(w, mark=False))
+        entry.bind("<FocusOut>",
+                   lambda _e, w=entry: self._check_field(w), add="+")
+        entry.bind("<Destroy>",
+                   lambda _e, w=entry: self._unwatch_field(w), add="+")
+
+    def _watch_grid(self, grid):
+        """Watch the IP / Mask / VLAN entries of an L3 grid's rows."""
+        names = {"ip": "IP", "mask": "Mask", "vlan": "VLAN ID"}
+        for row in grid.rows:
+            for field, w in row["fields"].items():
+                if field in names and isinstance(w, ttk.Entry):
+                    self._watch_field(w, field, names[field])
+
+    def _field_error(self, entry):
+        """Why *entry*'s value is bad, or '' when it is valid or empty."""
+        info = self._watched[entry]
+        errors = field_errors([(info["label"], entry.get(), info["kind"])])
+        return errors[0] if errors else ""
+
+    def _check_field(self, entry, mark=True):
+        """Mark or clear *entry*. With *mark* off (the text changed) a
+        bad value is not newly flagged; an existing marker is only
+        updated or cleared."""
+        info = self._watched.get(entry)
+        if info is None:
+            return
+        try:
+            error = self._field_error(entry)
+            if not error:
+                self._clear_field_mark(entry)
+            elif mark or info["msg"] is not None:
+                self._set_field_mark(entry, error)
+        except tk.TclError:
+            pass    # the row was removed while the event was on its way
+
+    def _check_all_fields(self):
+        """Mark every bad value already on Step 3. Run as the step is
+        shown: values from an opened session, a profile's defaults or a
+        rebuilt row arrive without focus ever leaving their field."""
+        # Last first, so a row's reasons read in the order of its fields
+        # (each new line goes directly beneath the row).
+        for entry in reversed(list(self._watched)):
+            # Management IP / Mask are hidden for a Layer 3 profile.
+            if entry.master.winfo_manager():
+                self._check_field(entry)
+
+    def _field_marked(self, entry):
+        info = self._watched.get(entry)
+        return bool(info and info["msg"] is not None)
+
+    def _set_field_mark(self, entry, error):
+        info = self._watched[entry]
+        entry.configure(style="Invalid.TEntry")
+        if info["msg"] is None:
+            # Beneath the field's row. The row is a frame packed in its
+            # parent, so the line goes right after it in the same parent.
+            row = entry.master
+            msg = ttk.Label(row.master, style="Error.TLabel", anchor="w")
+            if row.winfo_manager() == "pack":
+                msg.pack(after=row, fill="x", padx=6)
+            info["msg"] = msg
+        info["msg"].configure(text=error)
+
+    def _clear_field_mark(self, entry):
+        info = self._watched[entry]
+        if info["msg"] is None:
+            return
+        info["msg"].destroy()
+        info["msg"] = None
+        entry.configure(style="TEntry")
+
+    def _unwatch_field(self, entry):
+        """*entry* was destroyed (its row was rebuilt or removed)."""
+        info = self._watched.pop(entry, None)
+        if info and info["msg"] is not None:
+            try:
+                info["msg"].destroy()
+            except tk.TclError:
+                pass
 
     def _step3_size_sash(self, event):
         if self._step3_sash_set:
@@ -643,6 +811,29 @@ class GenerateTab(ttk.Frame):
                 self._populate_l3_ip_rows()
         self._show_step(2)
 
+    def _summary_inputs(self):
+        """The (model, profile, roles, base, sw) a render would use now."""
+        mn = self.model_cb.get()
+        profile = dict(self.app.profiles[self.profile_cb.get()])
+        profile["port_assignments"] = self._get_pa_list()
+        return (self.app.models[mn], profile, self.app.roles,
+                self.app.resolved_base(profile), self._sw_dict())
+
+    def _refresh_summary(self):
+        """Recompute the dry-run summary shown above the Generate button.
+
+        Runs when Step 3 is entered and again on each Generate, so it
+        reflects the details typed on this step as well.
+        """
+        try:
+            text = format_summary(dry_run_summary(
+                *self._summary_inputs(), model_name=self.model_cb.get()))
+        except Exception:
+            # A session restored against a deleted model/profile, or a
+            # half-built form - the summary is advisory, never blocking.
+            text = "Select a model and a site profile to see a summary."
+        self.summary_var.set(text)
+
     def _step3_back(self):
         self.preview.configure(state="normal")
         self.preview.delete("1.0", "end")
@@ -725,13 +916,19 @@ class GenerateTab(ttk.Frame):
         mgmt_ip_row = cast(tk.Widget, self.mgmt_ip.master)
         mgmt_mask_row = cast(tk.Widget, self.mgmt_mask.master)
         if layer3:
+            # A reason line sits beside its row, not inside it, so it
+            # would be left behind on screen when the row is hidden.
+            self._clear_field_mark(self.mgmt_ip)
+            self._clear_field_mark(self.mgmt_mask)
             mgmt_ip_row.pack_forget()
             mgmt_mask_row.pack_forget()
         else:
-            if not mgmt_ip_row.winfo_ismapped():
+            # Only when hidden before: packing a row again would move it
+            # away from its reason line.
+            if not mgmt_ip_row.winfo_manager():
                 mgmt_ip_row.pack(fill="x", padx=5, pady=2,
                                  before=self.gateway.master)
-            if not mgmt_mask_row.winfo_ismapped():
+            if not mgmt_mask_row.winfo_manager():
                 mgmt_mask_row.pack(fill="x", padx=5, pady=2,
                                    before=self.gateway.master)
 
@@ -774,6 +971,7 @@ class GenerateTab(ttk.Frame):
                     sec.get("entries") or [],
                     editable_key=(allow_sw_vlans and kind == "mgmt_svi"),
                 )
+                self._watch_grid(grid)
             else:
                 grid.clear()
 
@@ -841,6 +1039,9 @@ class GenerateTab(ttk.Frame):
         hasn't typed one for that interface yet."""
         existing = {r["iface_name"]: (r["ip"].get(), r["mask"].get())
                     for r in self.l3_ip_rows}
+        # Rows are rebuilt on every Generate; a flagged value keeps its flag.
+        flagged = {(r["iface_name"], k) for r in self.l3_ip_rows
+                   for k in ("ip", "mask") if self._field_marked(r[k])}
         self._clear_l3_ip_rows()
         pn = self.profile_cb.get()
         profile = self.app.profiles.get(pn, {}) or {}
@@ -865,6 +1066,8 @@ class GenerateTab(ttk.Frame):
             mask = ttk.Entry(row); mask.grid(row=0, column=2, sticky="ew", padx=1)
             _attach_context_menu(ip)
             _attach_context_menu(mask)
+            self._watch_field(ip, "ip", f"{iface} IP")
+            self._watch_field(mask, "mask", f"{iface} mask")
             if iface in existing:
                 ip.insert(0, existing[iface][0])
                 mask.insert(0, existing[iface][1])
@@ -880,6 +1083,10 @@ class GenerateTab(ttk.Frame):
                 default_mask = (rm_entries[0].get("mask") or "").strip()
             if not mask.get() and default_mask:
                 mask.insert(0, default_mask)
+            if (iface, "ip") in flagged:
+                self._check_field(ip)
+            if (iface, "mask") in flagged:
+                self._check_field(mask)
             self.l3_ip_rows.append({"frame": row, "iface_name": iface,
                                     "ip": ip, "mask": mask})
 
@@ -940,6 +1147,7 @@ class GenerateTab(ttk.Frame):
                 vlan_w.grid(row=0, column=0, sticky="ew", padx=1)
                 vlan_w.insert(0, saved.get("vlan") or vlan)
                 _attach_context_menu(vlan_w)
+                self._watch_field(vlan_w, "vlan", "VLAN")
             else:
                 vlan_w = vlan
                 ttk.Label(row, text=f"Vlan{vlan}", anchor="w").grid(
@@ -952,6 +1160,8 @@ class GenerateTab(ttk.Frame):
             mask = ttk.Entry(row); mask.grid(row=0, column=3, sticky="ew", padx=1)
             _attach_context_menu(ip)
             _attach_context_menu(mask)
+            self._watch_field(ip, "ip", f"Vlan{vlan} IP")
+            self._watch_field(mask, "mask", f"Vlan{vlan} mask")
             if saved:
                 ip.insert(0, saved.get("ip", ""))
                 mask.insert(0, saved.get("mask", ""))
@@ -986,6 +1196,9 @@ class GenerateTab(ttk.Frame):
         ttk.Button(row, text="X", width=3, style="Del.TButton",
                    command=lambda: self._del_l3_static(row)
                    ).grid(row=0, column=4, padx=(6, 1))
+        self._watch_field(prefix, "ip", "Prefix")
+        self._watch_field(mask, "mask", "Mask")
+        self._watch_field(nh, "ip", "Next Hop")
         if data:
             prefix.insert(0, data.get("prefix", ""))
             mask.insert(0, data.get("mask", ""))
@@ -1123,6 +1336,9 @@ class GenerateTab(ttk.Frame):
         user_network = _field(f, "User Network (advertised)")
         user_mask    = _field(f, "User Network Mask", "255.255.255.0")
         circuit_id   = _field(f, "Circuit ID")
+        self._watch_field(isp_gateway, "ip", "ISP Gateway")
+        self._watch_field(user_network, "ip", "User Network")
+        self._watch_field(user_mask, "mask", "User Network Mask")
 
         peers_lf = ttk.LabelFrame(f, text="Peers", padding=5)
         peers_lf.pack(fill="x", padx=2, pady=(4, 0))
@@ -1192,6 +1408,7 @@ class GenerateTab(ttk.Frame):
         ip_e  = ttk.Entry(row); ip_e.grid( row=0, column=2, sticky="ew", padx=1)
         pwd_e = ttk.Entry(row); pwd_e.grid(row=0, column=3, sticky="ew", padx=1)
         _attach_context_menu(ip_e); _attach_context_menu(pwd_e)
+        self._watch_field(ip_e, "ip", "Peer IP")
         if prev:
             ip_e.insert(0, prev.get("ip", ""))
             pwd_e.insert(0, prev.get("password", ""))
@@ -1358,6 +1575,245 @@ class GenerateTab(ttk.Frame):
         ]
         return sw
 
+    # ------------------------------------------------------------ session
+    def session_state(self):
+        """The whole wizard state as a JSON-ready dict: model, stack size,
+        profile, every Step 2 row and every Step 3 field exactly as typed.
+        Passwords are included in clear text."""
+        mn = self.model_cb.get()
+        model = self.app.models.get(mn) or {}
+        switch = {
+            "hostname":         self.hostname.get(),
+            "enable_secret":    self.secret.get(),
+            "users": [{"name": r["name"].get(), "password": r["pw"].get(),
+                       "privilege": r["priv"].get()}
+                      for r in self.sw_user_rows],
+            "domain_name":      self.domain.get(),
+            "mgmt_ip":          self.mgmt_ip.get(),
+            "mgmt_mask":        self.mgmt_mask.get(),
+            "default_gateway":  self.gateway.get(),
+            "work_order":       self.work_order.get(),
+            "oob_ip":           self.oob_ip.get(),
+            "oob_mask":         self.oob_mask.get(),
+            "vlan_definitions": self.sw_vlans_text.get("1.0", "end-1c"),
+            "router_id":        self.router_id.get(),
+            # One list per L3 grid, a dict of the typed fields per row.
+            "l3": {kind: [{f: w.get() for f, w in grid._iter_fields(row)}
+                          for row in grid.rows]
+                   for kind, grid in self.l3_gen_grids.items()},
+            "routed_iface_ips": [
+                {"interface": r["iface_name"], "ip": r["ip"].get(),
+                 "mask": r["mask"].get()} for r in self.l3_ip_rows],
+            "svis": [
+                {"vlan": (r["vlan"].get() if r.get("editable")
+                          else r["vlan"]),
+                 "description": r["desc"].get(), "ip": r["ip"].get(),
+                 "mask": r["mask"].get()} for r in self.svi_ip_rows],
+            "static_routes": [
+                {"prefix": r["prefix"].get(), "mask": r["mask"].get(),
+                 "next_hop": r["nh"].get(), "description": r["desc"].get()}
+                for r in self.l3_static_rows],
+            "bgp_instances": [
+                {"local_asn":    blk["local_asn"],
+                 "isp_gateway":  blk["isp_gateway"].get(),
+                 "user_network": blk["user_network"].get(),
+                 "user_mask":    blk["user_mask"].get(),
+                 "circuit_id":   blk["circuit_id"].get(),
+                 "peers": [{"peer_asn": r["asn_text"],
+                            "description": r["desc_text"],
+                            "ip": r["ip"].get(),
+                            "password": r["pwd"].get()}
+                           for r in blk["peers"]]}
+                for blk in self.bgp_inst_blocks],
+        }
+        return {
+            "netforge_session": SESSION_VERSION,
+            "model":        mn,
+            "stack_size":   model.get("stack_members", 1) if mn else None,
+            "profile":      self.profile_cb.get(),
+            "step":         self.current_step,
+            "port_display": self.pa_display_cb.get(),
+            "port_assignments": [
+                {"interfaces": r["iface"].get(), "role": r["role"].get(),
+                 "description": r["desc"].get()} for r in self.pa_rows],
+            "switch": switch,
+        }
+
+    def apply_session(self, state):
+        """Load a dict made by session_state() into the wizard.
+
+        Raises SessionError, having changed nothing, when *state* isn't a
+        session this version can read or names a model or profile that no
+        longer exists. Returns a list of notes for the person: things that
+        loaded but no longer match the current settings."""
+        if not isinstance(state, dict) or "netforge_session" not in state:
+            raise SessionError("This is not a NetForge session file.")
+        version = state.get("netforge_session")
+        if isinstance(version, bool) or not isinstance(version, int) \
+                or version < 1:
+            raise SessionError("This is not a NetForge session file.")
+        if version > SESSION_VERSION:
+            raise SessionError(
+                "This session was saved by a newer version of NetForge "
+                "and can't be opened here.")
+        mn, pn = state.get("model"), state.get("profile")
+        if not isinstance(mn, str) or not isinstance(pn, str) \
+                or not isinstance(state.get("switch", {}), dict):
+            raise SessionError("This session file is damaged.")
+        missing = []
+        if mn and mn not in self.app.models:
+            missing.append(f"switch model '{mn}'")
+        if pn and pn not in self.app.profiles:
+            missing.append(f"site profile '{pn}'")
+        if missing:
+            raise SessionError(
+                "This session can't be opened because it uses settings "
+                "that no longer exist:\n- " + "\n- ".join(missing)
+                + "\n\nNothing was changed.")
+
+        sw = state.get("switch") or {}
+        notes = []
+
+        # Start from an empty wizard so nothing typed earlier leaks in.
+        for grid in self.l3_gen_grids.values():
+            grid.clear()
+        self._clear_l3_ip_rows()
+        self._clear_svi_ip_rows()
+        self._clear_l3_statics()
+        self._clear_bgp_inst_blocks()
+        self._clear_sw_users()
+        self._clear_pa_rows()
+        for w in (self.hostname, self.secret, self.domain, self.mgmt_ip,
+                  self.mgmt_mask, self.gateway, self.work_order,
+                  self.oob_ip, self.oob_mask, self.router_id):
+            w.delete(0, "end")
+        self.sw_vlans_text.delete("1.0", "end")
+        self._last_synced_gateway = ""
+        self._step3_back()          # empties the preview
+        self.model_cb.set(mn)
+        self.profile_cb.set(pn)
+        if state.get("port_display") in ("Range", "Individual Ports"):
+            self.pa_display_cb.set(state["port_display"])
+        if not mn or not pn:
+            # Saved on Step 1, before both were chosen.
+            self._show_step(0)
+            return notes
+
+        model = self.app.models[mn]
+        profile = self.app.profiles[pn]
+        saved_stack = state.get("stack_size")
+        now_stack = model.get("stack_members", 1)
+        if isinstance(saved_stack, int) and saved_stack != now_stack:
+            notes.append(
+                f"Model '{mn}' had a stack size of {saved_stack} when this "
+                f"session was saved and has {now_stack} now. Check the "
+                "port assignments.")
+
+        # Lay the wizard out for this model and profile, then replace the
+        # seeded values with the saved ones.
+        self._step1_next()
+        self._clear_pa_rows()
+        gone_roles = []
+        for pa in _dicts(state.get("port_assignments")):
+            role = _text(pa.get("role"))
+            if role and role != "unassigned" and role not in self.app.roles \
+                    and role not in gone_roles:
+                gone_roles.append(role)
+            self._add_pa_row({"interfaces": _text(pa.get("interfaces")),
+                              "role": role,
+                              "description": _text(pa.get("description"))})
+        if gone_roles:
+            notes.append(
+                "These interface roles no longer exist; pick another role "
+                "for their ports: " + ", ".join(gone_roles))
+
+        _set_entry(self.hostname, _text(sw.get("hostname")))
+        _set_entry(self.secret, _text(sw.get("enable_secret")))
+        _set_entry(self.domain, _text(sw.get("domain_name")))
+        _set_entry(self.mgmt_ip, _text(sw.get("mgmt_ip")))
+        _set_entry(self.mgmt_mask, _text(sw.get("mgmt_mask")))
+        _set_entry(self.gateway, _text(sw.get("default_gateway")))
+        _set_entry(self.work_order, _text(sw.get("work_order")))
+        _set_entry(self.router_id, _text(sw.get("router_id")))
+        if self.oob_frame.winfo_manager():
+            _set_entry(self.oob_ip, _text(sw.get("oob_ip")))
+            _set_entry(self.oob_mask, _text(sw.get("oob_mask")))
+        if profile.get("allow_per_switch_vlans"):
+            self.sw_vlans_text.delete("1.0", "end")
+            self.sw_vlans_text.insert(
+                "1.0", _text(sw.get("vlan_definitions")))
+            _trigger_autosize(self.sw_vlans_text)
+        self._clear_sw_users()
+        for u in _dicts(sw.get("users")):
+            self._add_sw_user({"name": _text(u.get("name")),
+                               "password": _text(u.get("password")),
+                               "privilege": _text(u.get("privilege"))})
+
+        # Rebuild the L3 sections against the restored Step 2 rows (the
+        # routed-interface grid follows them), then fill in each grid.
+        self._last_synced_gateway = self.gateway.get().strip()
+        self._apply_l3_visibility(profile)
+        changed = False
+        saved_l3 = sw.get("l3") if isinstance(sw.get("l3"), dict) else {}
+        for kind, grid in self.l3_gen_grids.items():
+            rows = _dicts(saved_l3.get(kind))
+            changed |= len(rows) != len(grid.rows)
+            for row, saved in zip(grid.rows, rows):
+                for field, w in grid._iter_fields(row):
+                    if field in saved:
+                        _set_entry(w, _text(saved[field]))
+        by_iface = {_text(r.get("interface")): r
+                    for r in _dicts(sw.get("routed_iface_ips"))}
+        changed |= set(by_iface) != {r["iface_name"]
+                                     for r in self.l3_ip_rows}
+        for r in self.l3_ip_rows:
+            saved = by_iface.get(r["iface_name"])
+            if saved:
+                _set_entry(r["ip"], _text(saved.get("ip")))
+                _set_entry(r["mask"], _text(saved.get("mask")))
+        svis = _dicts(sw.get("svis"))
+        changed |= len(svis) != len(self.svi_ip_rows)
+        for r, saved in zip(self.svi_ip_rows, svis):
+            if r.get("editable"):
+                _set_entry(r["vlan"], _text(saved.get("vlan")))
+            elif _text(saved.get("vlan")) != r["vlan"]:
+                changed = True
+            _set_entry(r["desc"], _text(saved.get("description")))
+            _set_entry(r["ip"], _text(saved.get("ip")))
+            _set_entry(r["mask"], _text(saved.get("mask")))
+        self._clear_l3_statics()
+        if profile.get("layer3"):
+            for sr in _dicts(sw.get("static_routes")):
+                self._add_l3_static({k: _text(sr.get(k)) for k in
+                                     ("prefix", "mask", "next_hop",
+                                      "description")})
+        saved_bgp = _dicts(sw.get("bgp_instances"))
+        by_asn = {_text(b.get("local_asn")): b for b in saved_bgp}
+        changed |= sorted(by_asn) != sorted(
+            blk["local_asn"] for blk in self.bgp_inst_blocks)
+        for blk in self.bgp_inst_blocks:
+            saved = by_asn.get(blk["local_asn"])
+            if not saved:
+                continue
+            for key in ("isp_gateway", "user_network", "user_mask",
+                        "circuit_id"):
+                _set_entry(blk[key], _text(saved.get(key)))
+            peers = _dicts(saved.get("peers"))
+            changed |= len(peers) != len(blk["peers"])
+            for peer, sp in zip(blk["peers"], peers):
+                _set_entry(peer["ip"], _text(sp.get("ip")))
+                _set_entry(peer["pwd"], _text(sp.get("password")))
+        if changed:
+            notes.append(
+                f"Site profile '{pn}' has changed since this session was "
+                "saved, so some Layer 3 values could not be restored. "
+                "Check Step 3.")
+        self._refresh_static_preview()
+
+        step = state.get("step")
+        self._show_step(step if step in (0, 1, 2) else 1)
+        return notes
+
     def _get_pa_list(self):
         """Collect port assignments from step-2 rows (skip empty roles)."""
         pas = []
@@ -1383,6 +1839,7 @@ class GenerateTab(ttk.Frame):
             if profile_chk.get("layer3"):
                 self._populate_l3_ip_rows()
         sw = self._sw_dict()
+        self._refresh_summary()
         if not sw["hostname"]:
             _dialog("Missing", "Hostname is required.", "warning")
             return
@@ -1472,6 +1929,31 @@ class GenerateTab(ttk.Frame):
         _SerialPushDialog(self.winfo_toplevel(), txt,
                           hostname=self.hostname.get().strip(),
                           save_path=self._save_path)
+
+    def _compare(self):
+        """Ask for a saved config and show how the preview differs from it."""
+        txt = self.preview.get("1.0", "end").strip()
+        if not txt:
+            _dialog("Empty", "Generate a config first.")
+            return None
+        opts = {}
+        if self._save_path:
+            opts["initialdir"] = os.path.dirname(self._save_path)
+        path = filedialog.askopenfilename(
+            title="Compare with file",
+            filetypes=[("Text", "*.txt"), ("All", "*.*")], **opts)
+        if not path:
+            return None
+        try:
+            saved = _read_config_file(path)
+        except OSError as exc:
+            _dialog("Compare with File",
+                    f"Could not read the file:\n{path}\n\n{exc}", "error")
+            return None
+        diff = diff_configs(saved, txt, old_name=os.path.basename(path),
+                            new_name="current preview")
+        self._diff_dialog = _DiffDialog(self.winfo_toplevel(), diff, path)
+        return self._diff_dialog
 
     def _copy_section(self, name):
         text = self._sections.get(name, "").strip()

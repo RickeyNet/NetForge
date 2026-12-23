@@ -86,6 +86,21 @@ def _field(parent, label, default="", width=35):
     return e
 
 
+def _button_rows(parent, buttons, columns=4):
+    """Lay *buttons*, a list of (text, command[, style]), out in rows of
+    *columns* equal cells.  One long row would set the width of the pane
+    it sits in and squeeze whatever is beside it."""
+    f = ttk.Frame(parent)
+    for i, (text, command, *style) in enumerate(buttons):
+        ttk.Button(f, text=text, command=command,
+                   style=style[0] if style else "TButton"
+                   ).grid(row=i // columns, column=i % columns,
+                          sticky="nsew", padx=2, pady=2)
+    for col in range(columns):
+        f.columnconfigure(col, weight=1, uniform="buttons")
+    return f
+
+
 def _textarea(parent, label, default="", h=5):
     f = ttk.Frame(parent); f.pack(fill="x", padx=5, pady=2)
     if label:
@@ -146,20 +161,33 @@ def _trigger_autosize(widget):
         resize()
 
 
-def _scrolled_text(parent, **text_kwargs):
+def _scrolled_text(parent, horizontal=False, **text_kwargs):
     """tk.Text + themed ttk.Scrollbar pair packed into a frame.
 
     Drop-in replacement for scrolledtext.ScrolledText whose embedded
     classic tk.Scrollbar ignores our ttk theme. The frame uses the
     text widget's own pack/grid settings; callers should pack the
     *returned text widget* (its parent frame is auto-sized to it).
+
+    *horizontal* adds a scrollbar along the bottom as well, for text
+    that does not wrap; it is kept on the text widget as ``hscroll``.
     """
     holder = ttk.Frame(parent)
     text = tk.Text(holder, **text_kwargs)
     sb = ttk.Scrollbar(holder, orient="vertical", command=text.yview)
     text.configure(yscrollcommand=sb.set)
-    sb.pack(side="right", fill="y")
-    text.pack(side="left", fill="both", expand=True)
+    if horizontal:
+        hsb = ttk.Scrollbar(holder, orient="horizontal", command=text.xview)
+        text.configure(xscrollcommand=hsb.set)
+        text.hscroll = hsb
+        holder.rowconfigure(0, weight=1)
+        holder.columnconfigure(0, weight=1)
+        text.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+    else:
+        sb.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
     # Forward pack/grid/place on the text widget to the holder so callers
     # can keep treating `text` like a single widget.
     for method in ("pack", "grid", "place",

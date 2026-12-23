@@ -143,6 +143,55 @@ class ScrollFrame(ttk.Frame):
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
         return "break"
 
+class SearchBox(ttk.Frame):
+    """A "Search:" entry that narrows a list of names.
+
+    *on_change* is called with no arguments whenever the text changes,
+    whether typed or set from code. Escape (or the x button) clears it.
+    The owner asks ``filter(names)`` for the names to show - the box never
+    touches the list itself, so the list stays keyed by name.
+    """
+
+    def __init__(self, parent, on_change=None, **kw):
+        super().__init__(parent, **kw)
+        self._on_change = on_change
+        self.var = tk.StringVar()
+        ttk.Label(self, text="Search:").pack(side="left")
+        self.entry = ttk.Entry(self, textvariable=self.var, width=12)
+        self.entry.pack(side="left", fill="x", expand=True, padx=(6, 2))
+        ttk.Button(self, text="x", width=2,
+                   command=self.clear).pack(side="left")
+        self.entry.bind("<Escape>", self._on_escape)
+        self.var.trace_add("write", self._changed)
+
+    def _changed(self, *_):
+        if self._on_change:
+            self._on_change()
+
+    def _on_escape(self, _event=None):
+        self.clear()
+        return "break"
+
+    def query(self):
+        return self.var.get().strip().lower()
+
+    def set(self, text):
+        self.var.set(text)
+
+    def clear(self):
+        if self.var.get():
+            self.var.set("")
+
+    def matches(self, name):
+        return self.query() in str(name).lower()
+
+    def filter(self, names):
+        q = self.query()
+        if not q:
+            return list(names)
+        return [n for n in names if q in str(n).lower()]
+
+
 class _CheckList(tk.Frame):
     """Scrollable list where every row has a checkbox and a clickable label."""
 
@@ -200,7 +249,11 @@ class _CheckList(tk.Frame):
         except tk.TclError:
             pass
 
-    def populate(self, names):
+    def populate(self, names, keep_checked=False):
+        """Rebuild the rows. With *keep_checked*, rows that are still
+        listed keep their checkbox state (used when a search narrows the
+        list); rows that drop out are never left checked."""
+        checked = set(self.get_checked()) if keep_checked else set()
         for w in self._inner.winfo_children():
             w.destroy()
         self._vars.clear()
@@ -209,6 +262,8 @@ class _CheckList(tk.Frame):
         self._selected = None
         for name in names:
             self._add_row(name)
+            if name in checked:
+                self._vars[name].set(True)
 
     def _add_row(self, name):
         var = tk.BooleanVar()
@@ -232,13 +287,24 @@ class _CheckList(tk.Frame):
         self._labels[name] = lbl
         self._frames[name] = row
 
-    def _click(self, name):
+    def highlight(self, name):
+        """Mark *name* as the selected row without firing on_click.
+        Returns False (and selects nothing) if it isn't listed."""
+        if name not in self._labels:
+            return False
         if self._selected and self._selected in self._labels:
             self._labels[self._selected].configure(bg=C["bg_input"])
             self._frames[self._selected].configure(bg=C["bg_input"])
         self._selected = name
         self._labels[name].configure(bg=C["sel_bg"])
         self._frames[name].configure(bg=C["sel_bg"])
+        return True
+
+    def names(self):
+        return list(self._labels)
+
+    def _click(self, name):
+        self.highlight(name)
         if self._on_click:
             self._on_click(name)
 

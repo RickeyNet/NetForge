@@ -21,6 +21,7 @@ THEMES = {
         "green":        "#a6e3a1",
         "red":          "#c75050",
         "red_hover":    "#d06060",
+        "error":        "#e06c6c",
         "sel_bg":       "#3c3c3c",
     },
     "ocean_coral": {
@@ -36,6 +37,7 @@ THEMES = {
         "green":        "#8abb6a",
         "red":          "#e05555",
         "red_hover":    "#e87070",
+        "error":        "#ff6b6b",
         "sel_bg":       "#1a4450",
     },
     "sandstone": {
@@ -51,6 +53,7 @@ THEMES = {
         "green":        "#a3b878",
         "red":          "#a83e3e",
         "red_hover":    "#c25555",
+        "error":        "#ff8a70",
         "sel_bg":       "#5c6450",
     },
     "chris": {
@@ -66,6 +69,7 @@ THEMES = {
         "green":        "#ff0000",
         "red":          "#00ffff",
         "red_hover":    "#39ff14",
+        "error":        "#000000",
         "sel_bg":       "#ffd700",
     },
     "voyager": {
@@ -81,6 +85,7 @@ THEMES = {
         "green":        "#7dd3a0",
         "red":          "#e05555",
         "red_hover":    "#e87070",
+        "error":        "#ff6b6b",
         "sel_bg":       "#1f2a5c",
     },
     "light": {
@@ -96,6 +101,7 @@ THEMES = {
         "green":        "#1a6e1a",
         "red":          "#cc3333",
         "red_hover":    "#aa2222",
+        "error":        "#c62828",
         "sel_bg":       "#cce0ff",
     },
 }
@@ -114,11 +120,24 @@ THEME_KEYS = [
     ("green",        "Config Text"),
     ("red",          "Danger / Delete"),
     ("red_hover",    "Danger Hover"),
+    ("error",        "Field Error"),
     ("sel_bg",       "Item Highlight"),
 ]
 
 # Active colour palette - starts with default, updated by _load_theme()
 C = dict(THEMES["default"])
+
+
+def theme_colors(theme):
+    """*theme* with any colour it lacks filled in.
+
+    A custom theme saved before the field-error colour existed has no
+    "error" entry; it borrows the theme's own danger colour.
+    """
+    colors = dict(theme)
+    if not colors.get("error"):
+        colors["error"] = colors.get("red") or THEMES["default"]["error"]
+    return colors
 
 
 def _load_theme():
@@ -130,7 +149,7 @@ def _load_theme():
     else:
         custom = saved.get("custom_themes", {})
         if tid in custom:
-            C.update(custom[tid])
+            C.update(theme_colors(custom[tid]))
 
 
 def _save_theme(tid):
@@ -163,6 +182,16 @@ def apply_theme(root):
           bordercolor=[("focus", C["accent"])],
           lightcolor=[("focus", C["accent"])],
           darkcolor=[("focus", C["accent"])])
+    # A field whose value failed its format check (Generate tab, Step 3).
+    # The border stays the error colour while the field has focus too.
+    s.configure("Invalid.TEntry", bordercolor=C["error"],
+                lightcolor=C["error"], darkcolor=C["error"])
+    s.map("Invalid.TEntry",
+          bordercolor=[("focus", C["error"])],
+          lightcolor=[("focus", C["error"])],
+          darkcolor=[("focus", C["error"])])
+    s.configure("Error.TLabel", background=C["bg"], foreground=C["error"],
+                font=("Segoe UI", 8))
     s.configure("TButton", background=C["accent"], foreground=C["bg"],
                 font=("Segoe UI", 9, "bold"), padding=(10, 4),
                 bordercolor=C["accent"],
@@ -224,6 +253,8 @@ def apply_theme(root):
                                ("selected", C["accent"])])
     s.configure("TSeparator",         background=C["border"])
     s.configure("Vertical.TScrollbar", background=C["bg2"],
+                troughcolor=C["bg"], arrowcolor=C["fg_dim"])
+    s.configure("Horizontal.TScrollbar", background=C["bg2"],
                 troughcolor=C["bg"], arrowcolor=C["fg_dim"])
     s.configure("TPanedwindow", background=C["border"])
     s.configure("StepActive.TLabel",  background=C["bg"], foreground="#ffffff",

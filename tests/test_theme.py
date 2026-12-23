@@ -4,7 +4,15 @@ import tempfile
 import unittest
 
 import netforge.data.storage as storage
-from netforge.ui.theme import C, THEMES, _load_theme, _save_theme, apply_theme
+from netforge.ui.theme import (
+    THEME_KEYS,
+    THEMES,
+    C,
+    _load_theme,
+    _save_theme,
+    apply_theme,
+    theme_colors,
+)
 
 
 class TestTheme(unittest.TestCase):
@@ -48,6 +56,25 @@ class TestTheme(unittest.TestCase):
             missing = required - set(theme)
             self.assertEqual(missing, set(), f"{tid} missing {missing}")
 
+    def test_every_preset_has_a_field_error_colour(self):
+        for tid, theme in THEMES.items():
+            self.assertTrue(theme.get("error"), tid)
+        self.assertIn("error", dict(THEME_KEYS))
+
+    def test_custom_theme_saved_before_the_error_colour_borrows_its_red(self):
+        old = {k: v for k, v in THEMES["light"].items() if k != "error"}
+        old["name"] = "Mine"
+        self.assertEqual(theme_colors(old)["error"], old["red"])
+        self.assertNotIn("error", old)          # the saved theme is untouched
+        self.assertEqual(
+            theme_colors(dict(old, error="#123456"))["error"], "#123456")
+
+        storage.save_json("theme.json",
+                          {"theme": "mine", "custom_themes": {"mine": old}})
+        _load_theme()
+        self.assertEqual(C["bg"], old["bg"])
+        self.assertEqual(C["error"], old["red"])
+
     def test_save_and_load_theme(self):
         import tkinter as tk
 
@@ -61,6 +88,11 @@ class TestTheme(unittest.TestCase):
             apply_theme(root)
             style = root.tk.call("ttk::style", "lookup", "TFrame", "-background")
             self.assertEqual(style, C["bg"])
+            for name, opt in (("Invalid.TEntry", "-bordercolor"),
+                              ("Error.TLabel", "-foreground")):
+                self.assertEqual(
+                    root.tk.call("ttk::style", "lookup", name, opt),
+                    C["error"])
         finally:
             root.destroy()
 

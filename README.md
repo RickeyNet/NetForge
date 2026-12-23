@@ -113,7 +113,8 @@ NetForge is an offline staging tool. A few things to be aware of:
   local user passwords, SNMP communities, and NTP/BGP keys you enter into
   profiles or base settings are saved as-is in `profiles.json` /
   `base_settings.json`, and are included verbatim in any **Export Settings**
-  ZIP and in every generated config file. Treat those files (and the ZIPs)
+  ZIP, in any single profile saved with **Export...** on the Site Profiles
+  tab, and in every generated config file. Treat those files (and the ZIPs)
   as sensitive: don't commit them to source control or drop them in a
   shared/cloud-synced folder.
 - **Generated `username ... secret <pw>` lines are type-0 (cleartext).**

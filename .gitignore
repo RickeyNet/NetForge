@@ -24,3 +24,6 @@ template_packs/*.zip
 
 # Redacted reference templates (local-only, not for distribution)
 redacted_*.txt
+
+# Settings snapshots taken by the app (ZIPs of local settings, may hold passwords)
+data/snapshots/

@@ -10,20 +10,26 @@ from netforge.data.storage import save_json
 from netforge.ui.helpers import (
     _ask,
     _attach_context_menu,
+    _button_rows,
     _copy_name,
     _dialog,
     _field,
     _section,
     _toggle_hidden_batch,
 )
+from netforge.ui.partial_io import export_selected, import_into
 from netforge.ui.theme import C
-from netforge.ui.widgets import PanedWindow, ScrollFrame, _CheckList
+from netforge.ui.widgets import PanedWindow, ScrollFrame, SearchBox, _CheckList
 from netforge.validate import _VAR_RE
 
 class RolesTab(ttk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent)
         self.app = app
+        # Name of the item loaded in the form. Kept apart from the list's
+        # selection so Save still renames the right item when a search
+        # has filtered it out of the list.
+        self._current = None
         self._build()
 
     def _build(self):
@@ -39,15 +45,20 @@ class RolesTab(ttk.Frame):
                         variable=self.show_hidden,
                         command=self._refresh
                         ).pack(anchor="w", padx=4)
+        self.search = SearchBox(left, on_change=self._on_search)
+        self.search.pack(fill="x", padx=4, pady=(4, 0))
+        _attach_context_menu(self.search.entry)
         self.lb = _CheckList(left, on_click=self._on_select)
         self.lb.pack(fill="both", expand=True, padx=4, pady=4)
-        bf = ttk.Frame(left); bf.pack(fill="x", padx=4, pady=4)
-        ttk.Button(bf, text="New",        command=self._new).pack(side="left", padx=2)
-        ttk.Button(bf, text="Duplicate",  command=self._duplicate).pack(side="left", padx=2)
-        ttk.Button(bf, text="Select All", command=self.lb.select_all).pack(side="left", padx=2)
-        ttk.Button(bf, text="Hide",       command=self._toggle_hide).pack(side="left", padx=2)
-        ttk.Button(bf, text="Delete",     command=self._delete,
-                   style="Del.TButton").pack(side="left", padx=2)
+        _button_rows(left, [
+            ("New",        self._new),
+            ("Duplicate",  self._duplicate),
+            ("Export...",  self._export),
+            ("Import...",  self._import),
+            ("Select All", self.lb.select_all),
+            ("Hide",       self._toggle_hide),
+            ("Delete",     self._delete, "Del.TButton"),
+        ]).pack(fill="x", padx=4, pady=4)
 
         # -- right: edit --
         right = ScrollFrame(paned); paned.add(right, weight=1)
@@ -129,15 +140,30 @@ class RolesTab(ttk.Frame):
         self.preview.insert("1.0", rendered)
         self.preview.configure(state="disabled")
 
-    def _refresh(self):
+    def _refresh(self, keep_checked=False):
         if self.show_hidden.get():
             names = list(self.app.roles.keys())
         else:
             names = self.app.visible_keys("roles")
-        self.lb.populate(names)
+        names = self.search.filter(names)
+        self.lb.populate(names, keep_checked=keep_checked)
         for n in names:
             if self.app.is_hidden("roles", n):
                 self.lb.set_dim(n, True)
+        # Keep the item in the form highlighted if it is still listed.
+        if self._current not in self.app.roles:
+            self._current = None
+        if self._current:
+            self.lb.highlight(self._current)
+
+    def _on_search(self):
+        self._refresh(keep_checked=True)
+
+    def _reveal(self, name):
+        """Refresh, dropping the search if it would hide *name*."""
+        if not self.search.matches(name):
+            self.search.clear()      # refreshes through _on_search
+        self._refresh()
 
     def _toggle_hide(self):
         _toggle_hidden_batch(self, "roles", "role")
@@ -145,6 +171,7 @@ class RolesTab(ttk.Frame):
     def _on_select(self, name=None):
         if not name:
             return
+        self._current = name
         role = self.app.roles.get(name, {})
         self.name_e.delete(0, "end"); self.name_e.insert(0, name)
         self.cmds.delete("1.0", "end")
@@ -153,6 +180,7 @@ class RolesTab(ttk.Frame):
         self._preview()
 
     def _new(self):
+        self._current = None
         self.lb.clear_selection()
         self.name_e.delete(0, "end")
         self.cmds.delete("1.0", "end")
@@ -168,8 +196,14 @@ class RolesTab(ttk.Frame):
         new_name = _copy_name(name, self.app.roles)
         self.app.roles[new_name] = data
         save_json("roles.json", self.app.roles)
-        self._refresh()
+        self._reveal(new_name)
         self.lb.select(new_name)
+
+    def _export(self):
+        export_selected(self, "role")
+
+    def _import(self):
+        import_into(self, "role")
 
     def _delete(self):
         names = self.lb.get_checked()
@@ -192,7 +226,7 @@ class RolesTab(ttk.Frame):
         name = self.name_e.get().strip()
         if not name:
             _dialog("Missing", "Enter a role name.", "warning"); return
-        old = self.lb.get_selected()
+        old = self._current
         if old and old != name and old in self.app.roles:
             del self.app.roles[old]
         data: dict[str, Any] = {"commands": self.cmds.get("1.0", "end").strip()}
@@ -200,7 +234,8 @@ class RolesTab(ttk.Frame):
             data["requires_ip"] = True
         self.app.roles[name] = data
         save_json("roles.json", self.app.roles)
-        self._refresh()
+        self._current = name
+        self._reveal(name)
         _dialog("Saved", f"Role '{name}' saved.")
 
 
