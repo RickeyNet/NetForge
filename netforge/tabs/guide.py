@@ -663,6 +663,26 @@ class GuideTab(ttk.Frame):
             "subnets to mgmt'.")
         body("Click 'Save Profile' when done.")
 
+        # ---- Export / import one item ----
+        heading("Sharing One Model, Role or Profile")
+        body(
+            "Export... and Import... under the list on the Switch Models, "
+            "Interface Roles and Site Profiles tabs copy a single item "
+            "between NetForge installs. To move everything at once, use "
+            "File > Export Settings instead.\n\n"
+            "  Export...  Saves the item selected in the list to a file. "
+            "It writes the last saved version, so save any edits first.\n"
+            "  Import...  Adds the item from an exported file. Use the tab "
+            "that matches the file: a role file imports on the Interface "
+            "Roles tab. If the name is already used, you can overwrite the "
+            "existing item, import under a new name, or cancel.\n\n"
+            "A profile's file does not include the interface roles it uses. "
+            "Import tells you which ones are missing, so you can import or "
+            "create them before generating.\n\n"
+            "An exported profile holds any passwords saved in it, including "
+            "the enable secret and local user passwords, in plain text. "
+            "Keep the file somewhere safe and share it with care.")
+
         # ---- Daily Use ----
         heading("Daily Use - Generator Tab")
         body(

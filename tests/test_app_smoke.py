@@ -41,6 +41,19 @@ for name in list(app.profiles):
     pt._on_select(name)
     assert isinstance(pt._collect_bgp_instances(), list)
     assert isinstance(pt._collect_acls(), list)
+# Searching the guide finds the section on sharing one item, with its
+# plain-text password warning.
+from netforge.tabs.guide import GuideTab
+guide = next(w for w in map(app.nb.nametowidget, app.nb.tabs())
+             if isinstance(w, GuideTab))
+for query in ("export... import... model role profile",
+              "exported profile passwords plain text"):
+    guide._guide_search.delete(0, "end")
+    guide._guide_search.insert(0, query)
+    guide._apply_guide_search()
+    shown = [s["texts"][0][1] for s in guide._guide_sections
+             if s["frame"].winfo_manager()]
+    assert "Sharing One Model, Role or Profile" in shown, (query, shown)
 root.destroy()
 print("SMOKE_OK")
 """
