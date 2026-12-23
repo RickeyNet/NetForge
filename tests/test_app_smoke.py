@@ -731,9 +731,10 @@ print("SUMMARY_OK")
 
 # Presses "Compare with file..." on the Generate tab's preview step: with
 # no preview, with a file that differs, with one that only differs in line
-# endings and trailing spaces, with the file picker cancelled and with a
-# file that can't be read. The file picker and pop-ups are replaced so
-# nothing waits for a click, and the files live in a temp folder.
+# endings and trailing spaces, with a byte-order mark and in Windows-1252,
+# with the file picker cancelled and with a file that can't be read. The
+# file picker and pop-ups are replaced so nothing waits for a click, and
+# the files live in a temp folder.
 _COMPARE = r"""
 import os
 import sys
@@ -838,6 +839,18 @@ assert "No differences." in dlg.summary.cget("text")
 assert dlg.text.get("1.0", "end").strip() == "No differences."
 assert str(dlg.text.cget("state")) == "disabled"
 dlg.dlg.destroy()
+
+# Same config with a byte-order mark, or in Windows-1252: no differences.
+tab.preview.configure(state="normal")
+tab.preview.insert("3.end", " CAF\u00c9")
+tab.preview.configure(state="disabled")
+same = "hostname sw-01\nvlan 10\n name USERS CAF\u00c9\nend\n"
+for enc in ("utf-8-sig", "cp1252"):
+    picked[0] = write(enc + ".txt", same.encode(enc))
+    btn[0].invoke()
+    dlg = tab._diff_dialog
+    assert dlg.diff == [], (enc, ascii(dlg.diff))
+    dlg.dlg.destroy()
 
 # Picker cancelled, then a file that isn't there: no new dialog.
 tab._diff_dialog = None
