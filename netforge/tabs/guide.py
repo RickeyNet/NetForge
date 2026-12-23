@@ -372,6 +372,11 @@ class GuideTab(ttk.Frame):
             "Port Group 3:   AppGigabitEthernet1/0/    Start: 1   End: 1\n"
             "Port Group 4:   GigabitEthernet0/          Start: 0   End: 0")
         body("Click 'Save Model' when done.")
+        body(
+            "After saving, the model stays open in the form. Changing its name "
+            "and clicking 'Save Model' again renames it - it does not make a "
+            "second model. To start another one, click New first, or use "
+            "Duplicate to work from a copy.")
 
         # ---- Step 3: Interface Roles ----
         heading("Step 3 - Interface Roles Tab")
@@ -446,6 +451,11 @@ class GuideTab(ttk.Frame):
             "ip address {{ ip }} {{ mask }}\n"
             "no shut")
         body("Click 'Save Role' when done.")
+        body(
+            "After saving, the role stays open in the form. Changing its name "
+            "and clicking 'Save Role' again renames it - it does not make a "
+            "second role. To start another one, click New first, or use "
+            "Duplicate to work from a copy.")
 
         # ---- Step 4: Site Profiles ----
         heading("Step 4 - Site Profiles Tab")

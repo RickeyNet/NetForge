@@ -583,6 +583,23 @@ def check(tab, store, fname, edit, changed):
     press_escape(box)
     assert box.var.get() == "" and len(lb.names()) == 3, lb.names()
 
+    # a brand-new item stays loaded after Save, so a second Save under
+    # another name renames it; New starts a separate item
+    tab._new()
+    tab.name_e.insert(0, "Fresh")
+    edit(tab)
+    tab._save()
+    assert len(store) == 4 and lb.get_selected() == "Fresh", store
+    tab.name_e.delete(0, "end"); tab.name_e.insert(0, "Fresher")
+    tab._save()
+    assert "Fresh" not in store and changed(store["Fresher"]), store
+    assert len(store) == 4 and lb.get_selected() == "Fresher", store
+    assert sorted(storage.load_json(fname, {})) == sorted(store)
+    tab._new()
+    tab.name_e.insert(0, "Fresh")
+    tab._save()
+    assert "Fresher" in store and "Fresh" in store and len(store) == 5, store
+
 def edit_model(tab):
     tab.provision_e.delete(0, "end"); tab.provision_e.insert(0, "c9300-24s")
 def edit_role(tab):
