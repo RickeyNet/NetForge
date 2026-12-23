@@ -902,7 +902,16 @@ for mod in (mmod, rmod, pmod, hmod):
     mod._dialog = lambda *a, **k: None
     mod._ask = lambda *a, **k: True
 pio._dialog = lambda title, msg, kind="info": told.append((title, kind, msg))
-pio.filedialog.asksaveasfilename = lambda **kw: save_to[0]
+# What was shown while exporting, in order: ("warn", text) and ("picker",).
+steps, go_on = [], [True]
+def fake_warn(title, msg):
+    steps.append(("warn", msg))
+    return go_on[0]
+pio._ask = fake_warn
+def fake_picker(**kw):
+    steps.append(("picker",))
+    return save_to[0]
+pio.filedialog.asksaveasfilename = fake_picker
 pio.filedialog.askopenfilename = lambda **kw: open_from[0]
 def fake_clash(kind, name, suggestion):
     asked.append((kind, name, suggestion))
@@ -1055,10 +1064,16 @@ assert store["C9300"] == MODEL and tab.provision_e.get() == "c9300-24s"
 assert storage.load_json("models.json", {})["C9300"] == MODEL
 assert "C9300" in app.gen_tab.model_cb["values"]
 
-# ---- profile: plain-text note on export, missing roles on import ----
+# roles and models hold no passwords, so exporting them never warns
+assert steps and all(s == ("picker",) for s in steps), steps
+
+# ---- profile: plain-text warning on export, missing roles on import ----
 tab, store = app.profiles_tab, app.profiles
 store.clear()
-PROFILE = {"domain_name": "lab.example", "port_assignments": [
+PROFILE = {"domain_name": "lab.example", "credentials": {
+    "enable_secret": "s3cret-enable", "users": [
+        {"name": "admin", "password": "s3cret-user", "privilege": 15}]},
+    "port_assignments": [
     {"ports": "1-4", "role": "Access Port", "description": "users"},
     {"ports": "5", "role": "Ghost Role", "description": "gone"},
     {"ports": "6", "role": "unassigned", "description": ""}]}
@@ -1066,7 +1081,29 @@ store["Site A"] = json.loads(json.dumps(PROFILE))
 storage.save_json("profiles.json", store)
 tab._refresh(); tab.lb._click("Site A")
 profile_file = save_to[0] = os.path.join(out, "site-a.profile.json")
+
+# saying no to the warning: no file picker, no file, no message
+steps.clear(); go_on[0] = False
+n = len(told)
 button(tab, "Export...").invoke()
+assert [s[0] for s in steps] == ["warn"], steps
+assert "Site A" in steps[0][1] and "plain text" in steps[0][1], steps
+assert len(told) == n and not os.path.exists(profile_file)
+
+# going on, then cancelling the picker: still no file
+steps.clear(); go_on[0] = True
+save_to[0] = ""
+button(tab, "Export...").invoke()
+assert [s[0] for s in steps] == ["warn", "picker"], steps
+assert len(told) == n and not os.path.exists(profile_file)
+
+# going on and picking a file: warned before it is written
+steps.clear()
+save_to[0] = profile_file
+button(tab, "Export...").invoke()
+assert [s[0] for s in steps] == ["warn", "picker"], steps
+with open(profile_file, encoding="utf-8") as f:
+    assert json.load(f)["data"] == PROFILE
 assert told[-1][0] == "Exported" and "plain text" in told[-1][2], told[-1]
 tab._delete()
 assert "Site A" not in store

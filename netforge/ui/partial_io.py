@@ -9,7 +9,8 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from netforge.data import partial
-from netforge.ui.helpers import _attach_context_menu, _center_over, _dialog
+from netforge.ui.helpers import (
+    _ask, _attach_context_menu, _center_over, _dialog)
 from netforge.ui.theme import C
 from netforge.ui.win_theme import _apply_icon
 
@@ -24,11 +25,19 @@ def _file_name(kind, name):
 
 
 def export_selected(tab, kind):
-    """Ask for a file and write the item selected on *tab* to it.
-    Returns the path written, or None."""
+    """Ask for a file and write the item selected on *tab* to it. For a
+    profile, first warn that its passwords are written in plain text.
+    Returns the path written, or None when cancelled or failed."""
     name = tab.lb.get_selected()
     if not name:
         _dialog("No Selection", f"Select a {kind} to export.")
+        return None
+    if kind == "profile" and not _ask(
+            "Export Profile",
+            f"The file will hold any passwords saved in profile '{name}', "
+            "including the enable secret and local user passwords, in "
+            "plain text.\n\n"
+            "Store and share it accordingly. Continue?"):
         return None
     path = filedialog.asksaveasfilename(
         title=f"Export {kind}",
