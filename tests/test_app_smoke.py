@@ -615,33 +615,53 @@ def edit_profile(tab):
 check(app.profiles_tab, app.profiles, "profiles.json", edit_profile,
       lambda p: p.get("domain_name") == "lab.example")
 
-# Site Profiles: Hide / unhide while filtered only touches profiles that
-# are still shown - checked rows first, else the selected row.
-tab, store = app.profiles_tab, app.profiles
-lb, box = tab.lb, tab.search
-store.clear()
-for n in ("Alpha-One", "Beta-Two", "beta-Three", "Gamma"):
-    store[n] = {}
-box.set("")
-tab._new()
-tab._refresh()
-lb.select_all()
-box.set("beta")
-tab._toggle_hide()
-assert app.hidden["profiles"] == {"Beta-Two", "beta-Three"}, app.hidden
-assert sorted(storage.load_json("hidden.json", {})["profiles"]) == [
-    "Beta-Two", "beta-Three"]
-assert lb.names() == [] and box.query() == "beta"
-tab.show_hidden.set(True)
-tab._refresh()
-assert lb.names() == ["Beta-Two", "beta-Three"], lb.names()
-box.set("THREE")
-lb._click(lb.names()[0])
-tab._toggle_hide()
-assert app.hidden["profiles"] == {"Beta-Two"}, app.hidden
-assert lb.names() == ["beta-Three"] and lb.get_selected() == "beta-Three"
-box.set("")
-assert lb.names() == ["Alpha-One", "Beta-Two", "beta-Three", "Gamma"]
+# Hide / unhide while filtered only touches items that are still shown -
+# checked rows first, else the selected row - on each tab with a search box.
+def check_hide(tab, store, category):
+    lb, box = tab.lb, tab.search
+    store.clear()
+    for n in ("Alpha-One", "Beta-Two", "beta-Three", "Gamma"):
+        store[n] = {}
+    app.hidden[category] = set()
+    tab.show_hidden.set(False)
+    box.set("")
+    tab._new()
+    tab._refresh()
+    lb.select_all()
+    box.set("beta")
+    tab._toggle_hide()
+    assert app.hidden[category] == {"Beta-Two", "beta-Three"}, app.hidden
+    assert sorted(storage.load_json("hidden.json", {})[category]) == [
+        "Beta-Two", "beta-Three"]
+    assert lb.names() == [] and box.query() == "beta"
+    tab.show_hidden.set(True)
+    tab._refresh()
+    assert lb.names() == ["Beta-Two", "beta-Three"], lb.names()
+    # unhide by selection: the hidden row filtered out stays hidden
+    box.set("THREE")
+    lb._click(lb.names()[0])
+    tab._toggle_hide()
+    assert app.hidden[category] == {"Beta-Two"}, app.hidden
+    assert sorted(storage.load_json("hidden.json", {})[category]) == [
+        "Beta-Two"]
+    assert lb.names() == ["beta-Three"] and lb.get_selected() == "beta-Three"
+    # a checked mix of hidden and shown rows is all hidden, and the
+    # checked rows the search filtered out are left as they were
+    box.set("")
+    assert lb.names() == ["Alpha-One", "Beta-Two", "beta-Three", "Gamma"]
+    tab._new()
+    lb.select_all()
+    box.set("beta")
+    tab._toggle_hide()
+    assert app.hidden[category] == {"Beta-Two", "beta-Three"}, app.hidden
+    box.set("")
+    tab.show_hidden.set(False)
+    tab._refresh()
+    assert lb.names() == ["Alpha-One", "Gamma"], lb.names()
+
+check_hide(app.models_tab, app.models, "models")
+check_hide(app.roles_tab, app.roles, "roles")
+check_hide(app.profiles_tab, app.profiles, "profiles")
 
 root.destroy()
 tmp.cleanup()
