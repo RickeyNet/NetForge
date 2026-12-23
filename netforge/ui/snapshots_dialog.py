@@ -150,7 +150,17 @@ class _SnapshotsDialog:
             self._say(f"Could not restore the snapshot from {when}: {exc}",
                       error=True)
             return
-        self.app._reload_settings()
+        # The files are back on disk from here on, whatever happens to
+        # the window: say so, and still list the undo snapshot.
+        try:
+            self.app._reload_settings()
+        except Exception as exc:
+            self.refresh()
+            self._say(f"The snapshot from {when} was restored, but the "
+                      f"window could not be refreshed: {exc}\n"
+                      "Restart NetForge to see the restored settings.",
+                      error=True)
+            return
         self.refresh()
         self._say(f"Restored the snapshot from {when}. "
                   "All tabs have been refreshed.")

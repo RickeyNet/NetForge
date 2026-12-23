@@ -429,6 +429,34 @@ dlg._take()
 assert "Could not take a snapshot" in dlg.status.cget("text")
 snapshots.create_snapshot = real_create
 
+# Tabs that fail to rebuild after a restore: the files are restored all
+# the same, so the dialog says so and lists the undo snapshot.
+dlg.refresh()
+before_rows = len(dlg.rows_text())
+target = snapshots.list_snapshots()[0]
+with zipfile.ZipFile(target["path"]) as zf:
+    wanted = sorted(k for k in __import__("json").loads(
+        zf.read("models.json").decode("utf-8")) if k.startswith("Snap-"))
+set_marker("Snap-D")
+assert wanted != ["Snap-D"], wanted
+real_rebuild = app._rebuild_tabs
+def broken_rebuild():
+    raise RuntimeError("tab went wrong")
+app._rebuild_tabs = broken_rebuild
+dlg.select(0)
+dlg._restore()      # must not raise
+app._rebuild_tabs = real_rebuild
+assert markers() == wanted, markers()
+assert len(dlg.rows_text()) == before_rows + 1, dlg.rows_text()
+text = dlg.status.cget("text")
+assert "was restored" in text and "tab went wrong" in text, text
+assert "Restart NetForge" in text, text
+assert dlg.dlg.winfo_exists()
+# Put things back as the checks below expect them.
+os.remove(snapshots.list_snapshots()[0]["path"])
+set_marker("Snap-C")
+app._reload_settings()
+
 # A snapshot that vanished after it was listed (another window pruned
 # it): reported in the dialog, settings untouched, list brought up to date.
 dlg.refresh()
