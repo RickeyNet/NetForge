@@ -47,7 +47,7 @@ class SnapshotTestCase(unittest.TestCase):
 
 
 class TestCreate(SnapshotTestCase):
-    def test_create_zips_the_five_files(self):
+    def test_create_zips_every_settings_file(self):
         self.write_all("a")
         storage.save_json("ui.json", {"theme": "dark"})  # not a settings file
         snap = snapshots.create_snapshot(now=T0)
@@ -59,6 +59,40 @@ class TestCreate(SnapshotTestCase):
                              sorted(snapshots.SNAPSHOT_FILES))
             self.assertEqual(json.loads(zf.read("roles.json")),
                              {"tag": "a", "file": "roles.json"})
+
+    def test_everything_import_can_overwrite_is_snapshotted(self):
+        # Import Settings takes a snapshot first as the way back, so a
+        # snapshot has to hold every file an import can replace.
+        import ast
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "netforge", "app.py")
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        found = [ast.literal_eval(node.value) for node in ast.walk(tree)
+                 if isinstance(node, ast.Assign)
+                 and any(getattr(t, "id", None) == "_SETTINGS_FILES"
+                         for t in node.targets)]
+        self.assertEqual(len(found), 1)
+        self.assertIn("theme.json", found[0])
+        self.assertEqual(set(found[0]) - set(snapshots.SNAPSHOT_FILES), set())
+
+    def test_theme_comes_back_after_being_overwritten(self):
+        mine = {"theme": "mine", "custom_themes": {"mine": {"bg": "#111111"}}}
+        storage.save_json("theme.json", mine)
+        snap = snapshots.create_snapshot(now=T0)
+        storage.save_json("theme.json", {"theme": "light"})
+        result = snapshots.restore_snapshot(snap["name"])
+        self.assertEqual(result["restored"], ["theme.json"])
+        self.assertEqual(self.read("theme.json"), mine)
+
+    def test_snapshot_from_before_themes_leaves_the_theme_alone(self):
+        # Snapshots taken by an earlier version hold no theme.json.
+        name = self.make_zip({"models.json": '{"old": 1}'})
+        storage.save_json("theme.json", {"theme": "coral"})
+        result = snapshots.restore_snapshot(name)
+        self.assertEqual(result["restored"], ["models.json"])
+        self.assertEqual(self.read("theme.json"), {"theme": "coral"})
+        self.assertEqual(self.read("models.json"), {"old": 1})
 
     def test_create_skips_missing_files(self):
         # Old data folders have no ftd_profiles.json.

@@ -375,6 +375,46 @@ app._import_settings_from_path(src)
 assert len(snapshots.list_snapshots()) == 3
 answer[0] = True
 
+# An import that overwrites the theme: shown at once, and the snapshot
+# taken before it brings the previous theme back, custom themes included.
+from netforge.ui.theme import C, THEMES
+def theme_labels():
+    m = app._theme_menu
+    return [m.entrycget(i, "label") for i in range(m.index("end") + 1)
+            if m.type(i) == "radiobutton"]
+mine = dict(THEMES["default"], name="Mine", bg="#123456")
+storage.save_json("theme.json", {"theme": "mine",
+                                 "custom_themes": {"mine": mine}})
+app._reload_settings()
+assert C["bg"] == "#123456" and "Mine" in theme_labels()
+themed = os.path.join(tmp.name, "themed.zip")
+with zipfile.ZipFile(themed, "w") as zf:
+    zf.writestr("theme.json", '{"theme": "light", "custom_themes": {}}')
+app._import_settings_from_path(themed)
+root.update()
+assert told[-1] == ("Imported", "info"), told
+assert storage.load_json("theme.json")["theme"] == "light"
+assert C["bg"] == THEMES["light"]["bg"] and app._theme_var.get() == "light"
+assert "Mine" not in theme_labels()
+dlg.refresh()
+assert len(dlg.rows_text()) == 4
+dlg.select(0)
+dlg._restore()
+root.update()
+assert "Restored" in dlg.status.cget("text"), dlg.status.cget("text")
+assert storage.load_json("theme.json") == {
+    "theme": "mine", "custom_themes": {"mine": mine}}
+assert C["bg"] == "#123456" and app._theme_var.get() == "mine"
+assert "Mine" in theme_labels()
+# Back to the import's settings, leaving three snapshots as before.
+dlg.select(0)
+dlg._restore()
+root.update()
+assert C["bg"] == THEMES["light"]["bg"] and "Mine" not in theme_labels()
+for snap in snapshots.list_snapshots()[:3]:
+    os.remove(snap["path"])
+assert len(snapshots.list_snapshots()) == 3
+
 # No snapshot, no import: a snapshot that can't be written stops it.
 real_create = snapshots.create_snapshot
 def broken(now=None):

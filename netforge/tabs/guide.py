@@ -179,7 +179,7 @@ class GuideTab(ttk.Frame):
             "Overwrites the current data; a snapshot of it is taken "
             "first.\n"
             "  Snapshots...          List the dated copies of your models, "
-            "roles, profiles and base settings, take a new one, or restore "
+            "roles, profiles, base settings and theme, take a new one, or restore "
             "one to undo a bad edit or import. The newest 20 are kept.\n"
             "  Batch from CSV...     Generate configs for many switches "
             "from one spreadsheet. See 'Batch Generation from CSV' below.\n"

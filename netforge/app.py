@@ -393,7 +393,21 @@ class App:
         self.profiles = load_json("profiles.json",      {})
         self.base     = load_base_settings()
         self._migrate_profile_credentials()
+        self._apply_saved_theme()
         self._rebuild_tabs()
+
+    def _apply_saved_theme(self):
+        """Show the theme theme.json now names, as a fresh start would.
+
+        An import or a snapshot restore can replace theme.json, both the
+        chosen theme and the custom themes in the Theme menu.
+        """
+        C.update(THEMES["default"])
+        _load_theme()
+        self._theme_var.set(self._current_theme_id())
+        apply_theme(self.root)
+        self._refresh_menubar_colors()
+        self._build_theme_menu()
 
     # ---- export / import settings ----
     _SETTINGS_FILES = [

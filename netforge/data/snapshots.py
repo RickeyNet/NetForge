@@ -19,6 +19,8 @@ SNAPSHOT_FILES = (
     "profiles.json",
     "base_settings.json",
     "ftd_profiles.json",
+    # Import Settings can overwrite the theme too, so it is kept as well.
+    "theme.json",
 )
 SNAPSHOT_DIRNAME = "snapshots"
 MAX_SNAPSHOTS = 20

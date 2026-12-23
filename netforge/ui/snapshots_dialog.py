@@ -56,7 +56,7 @@ class _SnapshotsDialog:
         ttk.Label(
             outer, wraplength=420, justify="left",
             text="A snapshot is a dated copy of your models, roles, "
-                 "profiles and base settings. Restoring one puts those "
+                 "profiles, base settings and theme. Restoring one puts those "
                  "settings back as they were. The newest "
                  f"{snapshots.MAX_SNAPSHOTS} are kept."
         ).pack(anchor="w", padx=5, pady=(6, 6))
