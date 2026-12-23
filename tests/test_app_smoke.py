@@ -1475,6 +1475,81 @@ app.profiles[PROFILE]["port_assignments"] = good_ports
 assert app._open_session() is True
 assert tab.session_state() == state
 
+# The site profile (or a role it uses) changed since the save, so the
+# Layer 3 rows no longer match: one note says so, and only the part that
+# changed differs. Each kind of row is changed on its own.
+PROFILE_NOTE = ("Site profile '" + PROFILE + "' has changed since this "
+                "session was saved")
+def reopened(label, *parts):
+    # Opens the session file: noted, with only *parts* of Step 3 not as
+    # saved. With no parts it must open in full and without a note.
+    before = len(told)
+    assert app._open_session() is True, label
+    now = tab.session_state()
+    differ = {k for k in saved["switch"]
+              if now["switch"][k] != saved["switch"][k]}
+    assert differ == set(parts), (label, differ)
+    assert dict(now, switch=0) == dict(saved, switch=0), (label, now)
+    if not parts:
+        assert len(told) == before, (label, told[before:])
+        return now["switch"]
+    assert len(told) == before + 1, (label, told[before:])
+    title, kind, msg = told[-1]
+    assert (title, kind) == ("Session Opened", "warning"), (label, told[-1])
+    assert msg.count("\n- ") == 1 and PROFILE_NOTE in msg, (label, msg)
+    assert "Check Step 3" in msg, (label, msg)
+    return now["switch"]
+
+saved, good_profile = state, json.dumps(app.profiles[PROFILE])
+open_from[0] = path
+def edit_profile():
+    app.profiles[PROFILE] = json.loads(good_profile)
+    return app.profiles[PROFILE]
+
+edit_profile()["l3_sections"]["loopback"]["enabled"] = False
+now = reopened("section turned off", "l3")
+assert now["l3"] == dict(state["switch"]["l3"], loopback=[]), now["l3"]
+
+edit_profile()["svis"].append({"vlan": "4", "description": "Voice"})
+now = reopened("SVI added", "svis")
+assert len(now["svis"]) == 2 and now["svis"][0] == state["switch"]["svis"][0]
+edit_profile()["svis"] = []
+assert reopened("SVI removed", "svis")["svis"] == []
+
+edit_profile()["bgp"]["instances"][0]["local_asn"] = "65010"
+now = reopened("BGP AS number changed", "bgp_instances")
+assert "Bgp!Peer" not in json.dumps(now), "peer password on another AS"
+edit_profile()["bgp"]["instances"][0]["slots"].append(
+    {"peer_asn": "65002", "description": "ISP_B"})
+now = reopened("BGP peer added", "bgp_instances")
+peers = now["bgp_instances"][0]["peers"]
+assert len(peers) == 2, peers
+assert peers[0] == state["switch"]["bgp_instances"][0]["peers"][0], peers
+
+edit_profile()
+app.roles["Sess Routed"]["requires_ip"] = False
+now = reopened("routed ports gone", "routed_iface_ips")
+assert now["routed_iface_ips"] == []
+app.roles["Sess Routed"]["requires_ip"] = True
+
+# Where the profile fixes the VLAN IDs, a different ID is a change too,
+# though the number of rows is the same.
+edit_profile()["allow_per_switch_vlans"] = False
+assert app._open_session() is True
+saved = tab.session_state()
+assert saved["switch"]["svis"][0]["vlan"] == "3", saved["switch"]["svis"]
+open_from[0] = write("fixed-vlans.json", saved)
+reopened("fixed VLAN unchanged")
+app.profiles[PROFILE]["svis"][0]["vlan"] = "4"
+now = reopened("fixed VLAN ID changed", "svis")
+assert now["svis"][0]["vlan"] == "4", now["svis"]
+
+# With the profile back as it was, the note is gone too.
+edit_profile()
+saved = state
+open_from[0] = path
+reopened("profile back as saved")
+
 # Settings that changed since the save load with a note, not silently.
 app.models[MODEL]["stack_members"] = 3
 del app.roles["Sess Access"]
