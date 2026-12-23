@@ -160,6 +160,7 @@ class GenerateTab(ttk.Frame):
         self.step_frames[n].pack(fill="both", expand=True)
         self._update_indicator()
         if n == 2:
+            self._check_all_fields()
             self._refresh_summary()
 
     # ============================================================ Step 1
@@ -558,7 +559,8 @@ class GenerateTab(ttk.Frame):
     # -- inline format checks on Step 3's address / mask / VLAN fields --
     def _watch_field(self, entry, kind, label):
         """Check *entry* against validate.py's *kind* ('ip', 'mask' or
-        'vlan') each time focus leaves it. A bad value gets an error
+        'vlan') each time focus leaves it, and whenever Step 3 is shown
+        (_check_all_fields). A bad value gets an error
         border and a one-line reason beneath its row; both go as soon as
         the value is valid or empty. Advisory only - Generate still runs
         the full check and reports through its message box."""
@@ -607,6 +609,17 @@ class GenerateTab(ttk.Frame):
                 self._set_field_mark(entry, error)
         except tk.TclError:
             pass    # the row was removed while the event was on its way
+
+    def _check_all_fields(self):
+        """Mark every bad value already on Step 3. Run as the step is
+        shown: values from an opened session, a profile's defaults or a
+        rebuilt row arrive without focus ever leaving their field."""
+        # Last first, so a row's reasons read in the order of its fields
+        # (each new line goes directly beneath the row).
+        for entry in reversed(list(self._watched)):
+            # Management IP / Mask are hidden for a Layer 3 profile.
+            if entry.master.winfo_manager():
+                self._check_field(entry)
 
     def _field_marked(self, entry):
         info = self._watched.get(entry)
@@ -910,10 +923,12 @@ class GenerateTab(ttk.Frame):
             mgmt_ip_row.pack_forget()
             mgmt_mask_row.pack_forget()
         else:
-            if not mgmt_ip_row.winfo_ismapped():
+            # Only when hidden before: packing a row again would move it
+            # away from its reason line.
+            if not mgmt_ip_row.winfo_manager():
                 mgmt_ip_row.pack(fill="x", padx=5, pady=2,
                                  before=self.gateway.master)
-            if not mgmt_mask_row.winfo_ismapped():
+            if not mgmt_mask_row.winfo_manager():
                 mgmt_mask_row.pack(fill="x", padx=5, pady=2,
                                    before=self.gateway.master)
 

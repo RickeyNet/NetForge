@@ -1735,6 +1735,87 @@ root.update()
 assert tab.gateway.get() == "10.1.1.1"
 assert not marked(tab.gateway)
 
+# Bad values that arrive with an opened session are flagged as Step 3
+# shows, with no focus change; good and empty ones are not.
+def lines_under(w):
+    row = w.master
+    after = row.master.pack_slaves()
+    out = []
+    for s in after[after.index(row) + 1:]:
+        if str(s.cget("style")) != "Error.TLabel":
+            break
+        out.append(str(s.cget("text")))
+    return out
+
+def flagged(w):
+    return str(w.cget("style")) == "Invalid.TEntry"
+
+sw = state["switch"]
+sw["default_gateway"] = "10.1.1"
+sw["mgmt_ip"] = "hidden-bad"
+sw["routed_iface_ips"][0].update(ip="1.2.3.4", mask="")
+sw["svis"][0].update(vlan="4095", ip="10.20.0", mask="255.0.255.0")
+sw["static_routes"] = [{"prefix": "10.9.0.0", "mask": "255.255.0.0",
+                        "next_hop": "gw"}]
+state["step"] = 2
+tab.apply_session(state)
+assert flagged(tab.gateway) and len(lines_under(tab.gateway)) == 1
+assert flagged(tab.l3_static_rows[0]["nh"])
+assert not flagged(tab.l3_static_rows[0]["prefix"])
+assert not flagged(tab.l3_ip_rows[0]["ip"])
+assert not flagged(tab.l3_ip_rows[0]["mask"])
+assert not flagged(tab.mgmt_ip)       # hidden by the Layer 3 profile
+assert len(lines()) == 1, "a reason line for a hidden row"
+
+def check_svi():
+    r = tab.svi_ip_rows[0]
+    assert all(flagged(r[k]) for k in ("vlan", "ip", "mask"))
+    got = lines_under(r["ip"])
+    assert [t.split(":")[0] for t in got] == [
+        "VLAN", "Vlan20 IP", "Vlan20 mask"], got
+    assert len(tab.svi_ip_frame.pack_slaves()) == 4    # row + 3 reasons
+check_svi()
+
+# Back to Step 1 and forward again rebuilds the SVI rows: still flagged,
+# once each.
+old = tab.svi_ip_rows[0]["ip"]
+tab._step3_back()
+tab._show_step(0)
+tab._step1_next()
+tab._step2_next()
+assert old.winfo_exists() == 0
+check_svi()
+assert len(lines()) == 1
+
+# A session saved on Step 2 is flagged on reaching Step 3.
+state["step"] = 1
+tab.apply_session(state)
+assert not flagged(tab.gateway)
+tab._step2_next()
+assert flagged(tab.gateway)
+check_svi()
+
+# An older session file without the newer fields opens with no flags.
+tab.apply_session({"netforge_session": 1, "model": "Inl-Model",
+                   "profile": "Inl-L3", "step": 2, "switch": {}})
+assert not any(flagged(w) for w in tab._watched)
+
+# The Management rows are kept in place, each above its own reason, when
+# Step 3 is left and reached again.
+tab.apply_session({"netforge_session": 1, "model": "Inl-Model",
+                   "profile": "Inl-L2", "step": 2,
+                   "switch": {"mgmt_ip": "10.1", "mgmt_mask": "255.1"}})
+for again in (False, True):
+    if again:
+        tab._step3_back()
+        tab._show_step(0)
+        tab._step1_next()
+        tab._step2_next()
+    assert marked(tab.mgmt_ip) and marked(tab.mgmt_mask)
+    assert reason(tab.mgmt_ip).startswith("Management IP:")
+    assert reason(tab.mgmt_mask).startswith("Subnet Mask:")
+    assert len(lines()) == 2
+
 root.destroy()
 print("INLINE_OK")
 """
