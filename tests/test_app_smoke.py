@@ -731,8 +731,13 @@ assert panel.winfo_manager() == "pack" and panel.pack_info()["side"] == "bottom"
 # Generate re-reads the step's own fields.
 app._push_recent = lambda *a, **k: None   # keep data/recent.json untouched
 tab.hostname.insert(0, "sw1")
+loopback0 = tab.l3_gen_grids["loopback"].rows[0]["fields"]["ip"]
+loopback0.insert(0, "10.9.8.7")
+text = tab.summary_var.get()
+assert "Loopback0 address: not set" in text, text   # typing alone changes nothing
 tab._generate()
-assert "Model: Sum-Model" in tab.summary_var.get()
+text = tab.summary_var.get()
+assert "Loopback0 address: 10.9.8.7" in text, text
 
 # A model deleted under the wizard: a hint, not a crash.
 del app.models["Sum-Model"]
