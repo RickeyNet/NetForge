@@ -61,8 +61,11 @@ class _DiffDialog:
         bf.pack(side="bottom", fill="x", padx=5, pady=(10, 0))
         ttk.Button(bf, text="Close", command=dlg.destroy).pack(side="right")
 
+        # Lines are not wrapped, so a + or - always starts a real line;
+        # the bar along the bottom reaches the end of long ones.
         self.text = _scrolled_text(
-            outer, wrap="none", font=("Consolas", 10), width=90, height=26,
+            outer, horizontal=True,
+            wrap="none", font=("Consolas", 10), width=90, height=26,
             bg=C["bg_input"], fg=C["fg"], insertbackground=C["fg"],
             selectbackground=C["sel_bg"], relief="flat", bd=2)
         self.text.pack(fill="both", expand=True, padx=5)

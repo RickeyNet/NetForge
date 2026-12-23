@@ -801,6 +801,32 @@ assert tagged("removed") == ["- name STAFF\n"], tagged("removed")
 assert text.tag_cget("added", "foreground") == C["green"]
 assert text.tag_cget("removed", "foreground") == C["red"]
 assert "1 added, 1 removed" in dlg.summary.cget("text")
+# Short lines fit, so the bar along the bottom has nothing to scroll.
+dlg.dlg.update()
+assert str(text.cget("wrap")) == "none"
+assert text.hscroll.winfo_ismapped()
+assert tuple(text.hscroll.get()) == (0.0, 1.0), text.hscroll.get()
+dlg.dlg.destroy()
+
+# A line wider than the window: the bar along the bottom reaches its end.
+long_line = " description " + "x" * 400 + " LINE-END"
+picked[0] = write("long.txt",
+                  b"hostname sw-01\nvlan 10\n name USERS\n"
+                  + long_line.encode() + b"\nend\n")
+btn[0].invoke()
+dlg = tab._diff_dialog
+text = dlg.text
+dlg.dlg.update()
+assert "-" + long_line in text.get("1.0", "end")
+first, last = text.hscroll.get()
+assert first == 0.0 and last < 1.0, (first, last)
+row = text.search("LINE-END", "1.0")
+assert row and text.bbox(row) is None, text.bbox(row)
+# Drag the bar itself to the far right, through the command it is wired to.
+text.tk.call(text.hscroll.cget("command"), "moveto", "1.0")
+dlg.dlg.update()
+assert text.hscroll.get()[1] == 1.0, text.hscroll.get()
+assert text.bbox(row) is not None
 dlg.dlg.destroy()
 
 # Same config with CRLF endings and trailing spaces: no differences.

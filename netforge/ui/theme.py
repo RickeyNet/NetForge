@@ -254,6 +254,8 @@ def apply_theme(root):
     s.configure("TSeparator",         background=C["border"])
     s.configure("Vertical.TScrollbar", background=C["bg2"],
                 troughcolor=C["bg"], arrowcolor=C["fg_dim"])
+    s.configure("Horizontal.TScrollbar", background=C["bg2"],
+                troughcolor=C["bg"], arrowcolor=C["fg_dim"])
     s.configure("TPanedwindow", background=C["border"])
     s.configure("StepActive.TLabel",  background=C["bg"], foreground="#ffffff",
                 font=("Segoe UI", 10, "bold"))
