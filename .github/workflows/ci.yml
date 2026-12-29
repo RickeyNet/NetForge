@@ -12,14 +12,14 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
           cache: pip
       - name: Install linters
         # Project deps too, so pyright can resolve imports (jinja2, serial).
-        run: pip install ruff "bandit[toml]" pyright -r requirements.txt
+        run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Lint (ruff)
         run: ruff check .
       # Static type/usage check (settings in [tool.pyright]). Catches bad
@@ -31,6 +31,10 @@ jobs:
       # [tool.bandit] skips and inline # nosec in the source.
       - name: Security scan (bandit)
         run: bandit -r netforge -c pyproject.toml
+      # Fail when a pinned runtime dependency has a known vulnerability;
+      # the fix is to raise its range in requirements.in and regenerate.
+      - name: Dependency audit (pip-audit)
+        run: pip-audit -r requirements.txt
 
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python-version }})
@@ -41,16 +45,20 @@ jobs:
         include:
           - os: ubuntu-latest
             python-version: '3.13'
+          - os: ubuntu-latest
+            python-version: '3.14'
           - os: windows-latest
             python-version: '3.13'
+          - os: windows-latest
+            python-version: '3.14'
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest
+        run: pip install -r requirements.txt -r requirements-dev.txt
       # The full-App smoke test needs a display; Linux gets a virtual one
       # via xvfb so it runs for real. On Windows it runs against the
       # runner's session (or skips cleanly if Tk can't initialize).
