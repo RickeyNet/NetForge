@@ -22,6 +22,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SKIP_CODE = 99
 
 _SMOKE = r"""
+import tests._headless_tk  # keeps the windows off the desktop
 import sys
 import tkinter as tk
 try:
