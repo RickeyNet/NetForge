@@ -1,141 +1,123 @@
 # NetForge
 
-A standalone Windows desktop application for generating initial configurations for Cisco Catalyst switches.
+NetForge is a Windows desktop app for staging Cisco equipment. **Generator** builds IOS configurations for Catalyst access, distribution, and edge switches. **Provisioner** takes Firepower Threat Defense (FTD) firewalls through first boot, firmware upgrades, and preparation for central management.
 
-NetForge lets network engineers define switch models, interface roles, site profiles, and base IOS settings as reusable presets, then generate complete, ready-to-paste configurations through a 3-step wizard. Layer 2 access switches and Layer 3 distribution switches (Loopback0, routed uplinks, OSPF, SVIs) are both supported, and finished configs can be pasted manually or pushed directly over a USB-to-serial console cable.
+[Download for Windows](https://github.com/RickeyNet/NetForge/releases/latest) · [Run from source](#run-from-source) · [Switch configuration](#switch-configuration) · [Firewall provisioning](#firewall-provisioning) · [Release notes](RELEASE_NOTES.md)
 
-## Features
+![Generator showing the two routed uplink addresses for NORTH-DIST-01 alongside the resulting IOS interface and OSPF commands](docs/screenshots/generator.png)
 
-### Config generation
-- **3-step config wizard** - pick model + site, review/override port assignments, fill in per-switch details, generate.
-- **Switch models** - hardware port-group definitions with stack support (up to 4 members) and OOB-port awareness.
-- **Interface roles** - reusable per-port IOS command templates with Jinja2 variables, including `requires_ip` roles that prompt for per-port IP/mask in Step 3.
-- **Site profiles** - VLAN definitions, role variables, default port assignments, SVIs, OSPF settings, NTP/DNS, ACLs, and L2/L3 mode selection per site.
-- **Base settings** - global IOS commands shared across all switches, organized into spreadsheet-aligned sections (Basic Configuration, Services and Functions, IP Services, Snooping, HTTP Server, Mgmt VRF, AAA Password Policy / RADIUS / Local Account, SSH, Logging, Archive, VTY, Miscellaneous).
-- **Custom config sections** - pre-interface and post-interface text blocks for things like management ACLs, DHCP/IGMP snooping, NTP, SNMPv3.
-- **Disabled-port template** - automatic security baseline applied to every unassigned port.
-- **Layer 3 support** - Loopback0, routed uplinks with per-switch IP/mask grid, OSPF (router-id, passive-interface, networks), SVIs with helper-addresses, static routes, `mgmt_style=loopback`.
+*The screenshots use a fictional North Campus site and the built-in Coral theme.*
 
-### Delivery
-- **Push to switch (serial console)** - stream a generated config to a switch over a USB-to-serial cable, with optional auto-save to startup-config and password redaction in the transcript. Requires `pyserial`.
-- **Filename templates** - configurable output naming patterns (e.g. `{{ hostname }}_{{ profile }}`).
-- **Quick-copy actions** - copy individual sections (management block, interfaces, base/global) instead of the full config.
+## Quick start
 
-### Workflow & UI
-- **Template packs** - importable bundles that pre-populate a working L2 or L3 baseline (see `template_packs/`).
-- **Import / Export Settings (ZIP)** - move or back up your full settings bundle.
-- **Base Settings search** - case-insensitive substring search across every section with highlight and section-count summary.
-- **Clone / duplicate** actions for models, roles, and profiles.
-- **Recent files & recent profiles**, **keyboard shortcuts**, **custom themes**, **dark mode UI**.
-- **Built-in How-To Guide** - in-app step-by-step setup tab.
-- **Offline-only** - no network connections, no telemetry, no external services. (The optional console push is over a local serial cable, not a network.)
+Download the `.exe` from the [latest release](https://github.com/RickeyNet/NetForge/releases/latest) and run it from a writable folder on Windows 10 or 11. No installer or Python installation is required.
 
-## Quick Start
+You can generate and review a switch configuration offline without connecting a device. Switch pushes and FTD console steps use a serial cable. The FTD firmware and deployment tools need network access to the firewall's management IP.
 
-### Option 1: Run the executable
-Download `NetForge.exe` from the latest release and run it. No installation required.
+Press **Ctrl+1** for Generator, **Ctrl+2** for Provisioner, or **F1** for shortcuts. The **How-To Guide** tab has searchable setup instructions.
 
-### Option 2: Run from source
-```bash
+## Switch configuration
+
+1. **Model & Site** — Select a switch model and site profile. The model defines the available ports and stack size. The profile supplies site defaults.
+2. **Port Assignments** — Review the default roles and descriptions. Edit individual ports or whole ranges. NetForge applies the configured disabled-port template to unused ports.
+3. **Switch Details** — Enter the hostname, local users, credentials, and addresses. For Layer 3 profiles, fill in the routed uplinks, loopbacks, VLAN interfaces (SVIs), and routing details as needed. Click **Generate Config** to review the IOS commands.
+
+![Port assignments mapping two routed uplinks, two trunks, data and voice ranges, and six reserved ports](docs/screenshots/port-assignments.png)
+
+In this example, ports 1 and 2 share the **Routed Uplink** role. Each gets its own address in step 3, so the same template produces the two distinct interface blocks in the preview above.
+
+NetForge blocks generation if it finds malformed IPv4 addresses, invalid masks or VLAN IDs, or duplicate interface assignments. Missing role variables and ports outside the selected model's range produce warnings. Review the preview for blank values and remaining placeholders before delivery.
+
+- **Copy or save:** Copy the full configuration or just a section, such as VLANs or Routing. Save a text file using a filename pattern such as `{{ hostname }}_{{ work_order }}`.
+- **Push to Switch:** Select the console port and baud rate to send commands line by line. Optionally run `write memory` and capture `show version`, `show interfaces status`, and `show running-config`. The transcript summarizes flagged commands by line number.
+
+### Reusable settings
+
+| Tab | What to define |
+| --- | --- |
+| **Base Settings** | Named sets of shared IOS commands, including AAA, SSH, logging, and disabled ports. Search across sections or add custom blocks before or after the interfaces. |
+| **Switch Models** | Port groups, stack members, provision type, and out-of-band management ports. |
+| **Interface Roles** | Jinja2 command templates for access ports, trunks, and routed links. Preview sample output before assigning a role. |
+| **Site Profiles** | A base set, VLANs, role variables, port assignments, local users, DNS, NTP, ACLs, and Layer 3 defaults. Enable per-switch VLAN overrides where needed. |
+
+Layer 3 profiles support multiple loopbacks, routed interfaces, SVIs with DHCP helpers, static routes, OSPF, and BGP. For BGP, define local and peer ASNs, advertised networks, redistribution, and aggregates in the profile. Supply neighbor addresses and passwords per switch.
+
+<details>
+<summary>See the routed uplink template and BGP editor</summary>
+
+**Interface Roles** previews the commands with sample addresses. Variables supplied by the profile appear as placeholders.
+
+![Routed uplink template with description, IP, mask, and OSPF process variables and its sample IOS preview](docs/screenshots/interface-role.png)
+
+**Site Profiles** can define multiple peers with different remote ASNs. Here two /25 networks are summarized as one /24.
+
+![BGP editor showing two transit peers, two advertised networks, and a summary-only aggregate](docs/screenshots/bgp.png)
+
+</details>
+
+### Start from a template pack
+
+The repository includes [Layer 2 access](template_packs/cisco_l2_baseline/) and [Layer 3 distribution](template_packs/cisco_l3_baseline/) examples. **File → Import Settings** expects a ZIP with the four JSON files at its root. From the repository root, run this in PowerShell for Layer 3, or substitute `cisco_l2_baseline` for Layer 2:
+
+```powershell
+Compress-Archive -Path .\template_packs\cisco_l3_baseline\*.json -DestinationPath .\cisco_l3_baseline.zip
+```
+
+Use **File → Export Settings** first if you want to keep your current switch settings. Importing replaces matching files. Select the ZIP, then replace the example values in **Site Profiles** and **Base Settings** using the [pack's placeholder guide](template_packs/README.md).
+
+## Firewall provisioning
+
+Open **Provisioner** to stage a Cisco FTD firewall. Save recurring connection and interface settings as a named profile, then follow the three tabs:
+
+| Stage | Connection | What NetForge does |
+| --- | --- | --- |
+| **1. Pre-Stage: Console** | Serial | Runs the first-boot prompts, changes the admin password, and sets the management address, gateway, hostname, and DNS. |
+| **2. Pre-Stage: FDM** | HTTPS | Uses the Firepower Device Manager REST API to accept the EULA, start a 90-day evaluation, deploy changes, or upload a local firmware image and start an upgrade. |
+| **3. Pre-Ship** | Serial | Configures Firepower Management Center (FMC) registration on the firewall, sets up management interfaces, and optionally captures device details for the site record. |
+
+![FDM controls for evaluation, deployment, expired web certificate replacement, and firmware upload](docs/screenshots/ftd-fdm.png)
+
+If an upgrade reports **“The chosen certificate has already expired,”** use **Fix Web Cert (Expired)**. NetForge creates and deploys a new self-signed management certificate. Once deployment finishes, run the upgrade again.
+
+<details>
+<summary>See first-boot setup and pre-ship capture</summary>
+
+**Run Initial Setup** uses the selected COM port and baud rate. The transcript shows progress and reports console errors.
+
+![Console setup for a sample firewall with management address, gateway, hostname, and DNS settings](docs/screenshots/ftd-console.png)
+
+**Capture Config Only** collects manager, network, routing, and version output without rerunning registration. The suggested filename includes the date, site, and rack number.
+
+![Pre-Ship form with FMC registration, data-interface management, and site and rack fields for the capture file](docs/screenshots/ftd-pre-ship.png)
+
+</details>
+
+## Data and security
+
+NetForge stores settings as JSON in `data/` beside the executable. When running from source, it uses `data/` at the repository root.
+
+- **Settings ZIPs** include switch models, roles, site profiles, base settings, and the theme when present. They exclude Provisioner profiles (`ftd_profiles.json`), recent items, and hidden-item preferences. Only import ZIPs you trust.
+- **Credentials are stored in plain text.** Saved profiles can contain passwords and registration keys. Generated configurations, captures, and exported settings can also contain secrets. Transcript redaction does not protect those files. Keep them out of source control and shared folders.
+- **FDM uses HTTPS without verifying the device certificate.** Use a trusted staging network and confirm the management IP before connecting.
+
+## Run from source
+
+Use Python 3.13 with Tkinter. In PowerShell:
+
+```powershell
 git clone https://github.com/RickeyNet/NetForge.git
 cd NetForge
-
-python -m venv venv
-venv\Scripts\activate
-
-pip install -r requirements.txt
-
-python NetForge.py
+py -3.13 -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe NetForge.py
 ```
 
-## Getting Started
+[requirements.txt](requirements.txt) installs Jinja2 for templates, pyserial for console access, and cryptography for generating replacement web certificates.
 
-You have two on-ramps:
+### Build the Windows executable
 
-### Fast path: import a template pack
-The repo ships two hardened baselines under `template_packs/`:
-
-| Pack                  | Target                                                                       |
-|-----------------------|------------------------------------------------------------------------------|
-| `cisco_l2_baseline`   | Cisco 9300/9200 hardened Layer 2 access switch.                              |
-| `cisco_l3_baseline`   | Cisco 9300 hardened Layer 3 distribution switch (Loopback0, OSPF, SVIs).     |
-
-Use **Settings -> Import Settings** and point it at the pack's `.zip` (or the contained JSONs). See `template_packs/README.md` for what each pack covers and what placeholders you need to fill in per site.
-
-### Manual path: build from scratch
-Complete the setup tabs in this order (one-time):
-
-1. **Base Settings** - global IOS commands shared by all switches.
-2. **Switch Models** - hardware definitions (port groups, stack size, provision type, OOB port).
-3. **Interface Roles** - reusable per-port command templates with `{{ variable }}` placeholders.
-4. **Site Profiles** - VLANs, SVIs, OSPF, variable values, default port assignments.
-
-Then use the **Generate Config** tab for daily use.
-
-## The Generate Config Wizard
-
-- **Step 1 - Model & Site.** Pick a switch model (and stack size) plus a site profile.
-- **Step 2 - Port Assignments.** Profile defaults are pre-applied; override per-port roles as needed.
-- **Step 3 - Per-switch Details.** Hostname, secret, admin password, domain, management VLAN / IP / gateway (L2) or Loopback0 IP, routed-uplink IP/mask grid, OSPF router-id, static routes (L3), OOB IP, plus any per-switch role variables.
-
-Then **Preview** to render, copy/save, or **Push to Switch** to deliver.
-
-## Data Storage
-
-All configuration data is stored as JSON files in the `data/` directory:
-
-| File                 | Contents                                                                                    |
-|----------------------|---------------------------------------------------------------------------------------------|
-| `models.json`        | Switch model definitions and port groups.                                                    |
-| `roles.json`         | Interface role command templates.                                                           |
-| `profiles.json`      | Site profiles with VLANs, SVIs, OSPF, variables, and port assignments.                       |
-| `base_settings.json` | Global IOS settings shared across all configs.                                              |
-| `recent.json`        | Recently used settings ZIPs, profiles, and generated configs.                                |
-| `theme.json`         | Saved custom theme.                                                                         |
-| `hidden.json`        | Per-user UI preferences (hidden items, etc.).                                               |
-
-These files persist between sessions and can be backed up or shared with your team via **Export Settings**.
-
-## Building the Executable
-
-```bash
-pip install pyinstaller
-pyinstaller NetForge.spec --noconfirm --clean
-```
-
-Or simply run `build.bat`. The output will be at `dist/NetForge.exe`.
-
-## Security Notes
-
-NetForge is an offline staging tool. A few things to be aware of:
-
-- **Credentials are stored and exported in plain text.** Enable secrets,
-  local user passwords, SNMP communities, and NTP/BGP keys you enter into
-  profiles or base settings are saved as-is in `profiles.json` /
-  `base_settings.json`, and are included verbatim in any **Export Settings**
-  ZIP and in every generated config file. Treat those files (and the ZIPs)
-  as sensitive: don't commit them to source control or drop them in a
-  shared/cloud-synced folder.
-- **Generated `username ... secret <pw>` lines are type-0 (cleartext).**
-  The switch re-hashes them on paste, so the running config is fine, but
-  the saved `.txt` you paste *from* contains the cleartext password. Delete
-  generated config files once the switch is provisioned. For stored
-  credentials prefer `enable secret` (already used) over `enable password`.
-- **Only import settings ZIPs you trust.** Imported `roles.json` /
-  `profiles.json` supply Jinja2 command templates that are rendered when
-  you generate a config. Templates run in a sandboxed Jinja2 environment
-  with Zip-Slip protection on import, but importing untrusted settings
-  can still overwrite your data with bad configs.
-- **Console push transcript redacts the enable password**, but the
-  generated config file itself contains all secrets in cleartext - delete
-  it once the switch is provisioned.
-
-## Requirements
-
-- Windows 10/11
-- Python 3.13 (if running from source)
-- Dependencies listed in `requirements.txt` (`jinja2`, `pyserial`)
+After setting up the virtual environment, run `.\build.bat` to create `dist\NetForge_v<version>.exe`. The [PyInstaller spec](NetForge.spec) bundles the entire `data/` folder, so build from a clean copy containing only distributable settings.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)
